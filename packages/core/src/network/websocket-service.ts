@@ -419,8 +419,13 @@ export class WebSocketNetworkService {
 
     if (nextAgent) {
       this.authenticate(nextAgent);
-    } else if (uniqueAgents.length > 0) {
-      log.warn("All agents failed auth, no more agents to try");
+    } else {
+      if (uniqueAgents.length > 0) {
+        log.warn("All agents failed auth, no more agents to try");
+      }
+      // No agents available or all failed — transition to connected (unauthenticated)
+      // so the background can detect this and re-register agents.
+      this.setState("connected");
     }
   }
 
