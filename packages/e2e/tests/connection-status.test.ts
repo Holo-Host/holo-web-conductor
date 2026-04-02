@@ -81,10 +81,9 @@ async function waitForStatusFields(
   return page.evaluate(async () => (window as any).holochain.getConnectionStatus());
 }
 
-/** Set up transition collector and visible status overlay on a page */
-async function startCollectingTransitions(page: import('@playwright/test').Page): Promise<void> {
+/** Create visible status overlay and subscribe to connection changes */
+async function createStatusOverlay(page: import('@playwright/test').Page): Promise<void> {
   await page.evaluate(() => {
-    // Create visible status overlay
     const overlay = document.createElement('div');
     overlay.id = '__conn-status-overlay';
     overlay.style.cssText =
@@ -92,11 +91,11 @@ async function startCollectingTransitions(page: import('@playwright/test').Page)
       'border-radius:8px;font:14px/1.4 monospace;background:#1e1e1e;color:#ccc;' +
       'border:2px solid #444;min-width:280px;box-shadow:0 4px 12px rgba(0,0,0,0.3);';
     overlay.innerHTML = '<div style="font-weight:bold;margin-bottom:6px;color:#fff;">Connection Status</div>' +
-      '<div id="__conn-fields"></div>' +
+      '<div id="__conn-fields">Initializing...</div>' +
       '<div id="__conn-log" style="margin-top:8px;max-height:200px;overflow-y:auto;font-size:12px;border-top:1px solid #444;padding-top:6px;"></div>';
     document.body.appendChild(overlay);
 
-    function updateOverlay(status: any) {
+    (window as any).__updateConnOverlay = function updateOverlay(status: any) {
       const fields = document.getElementById('__conn-fields');
       if (!fields) return;
       const wsColor = status.wsHealthy ? '#4ade80' : '#f87171';
@@ -113,16 +112,26 @@ async function startCollectingTransitions(page: import('@playwright/test').Page)
       if (log) {
         const entry = document.createElement('div');
         const time = new Date().toLocaleTimeString();
-        entry.textContent = `${time} ws=${status.wsHealthy} auth=${status.authenticated} http=${status.httpHealthy}`;
+        entry.textContent = `${time} ws=${status.wsHealthy} auth=${status.authenticated} http=${status.httpHealthy} peers=${status.peerCount ?? 'n/a'}`;
         entry.style.color = status.wsHealthy ? '#4ade80' : '#f87171';
         log.appendChild(entry);
         log.scrollTop = log.scrollHeight;
       }
-    }
+    };
 
-    // Show initial state
-    (window as any).holochain.getConnectionStatus().then(updateOverlay);
+    // Show initial state immediately
+    (window as any).holochain.getConnectionStatus().then((window as any).__updateConnOverlay);
 
+    // Subscribe to changes for overlay updates
+    (window as any).__unsubOverlay = (window as any).holochain.onConnectionChange(
+      (status: any) => (window as any).__updateConnOverlay(status),
+    );
+  });
+}
+
+/** Start collecting transitions into an array (separate from overlay) */
+async function startCollectingTransitions(page: import('@playwright/test').Page): Promise<void> {
+  await page.evaluate(() => {
     (window as any).__connectionTransitions = [];
     (window as any).__unsubConnectionStatus = (window as any).holochain.onConnectionChange(
       (status: any) => {
@@ -130,7 +139,6 @@ async function startCollectingTransitions(page: import('@playwright/test').Page)
           ...status,
           _capturedAt: Date.now(),
         });
-        updateOverlay(status);
       },
     );
   });
@@ -171,7 +179,7 @@ test.describe('connection status transitions (Chrome + Firefox)', () => {
       { name: 'bob (firefox)', page: bob.page },
     ];
 
-    // --- Setup: navigate, install, configure ---
+    // --- Setup: navigate, install, configure, show overlay ---
     for (const { name, page } of pages) {
       console.log(`[test] ${name}: navigating to test page`);
       await page.goto(TEST_PAGE_URL);
@@ -179,6 +187,8 @@ test.describe('connection status transitions (Chrome + Firefox)', () => {
       await waitForExtensionReady(page, 30000);
       console.log(`[test] ${name}: installing hApp and configuring network`);
       await installAndConfigure(page);
+      console.log(`[test] ${name}: creating status overlay`);
+      await createStatusOverlay(page);
     }
 
     // --- Verify initial connected state + peerCount ---
@@ -264,6 +274,10 @@ test.describe('connection status transitions (Chrome + Firefox)', () => {
     // --- Cleanup listeners ---
     for (const { page } of pages) {
       await stopCollectingTransitions(page);
+      await page.evaluate(() => {
+        const unsub = (window as any).__unsubOverlay;
+        if (typeof unsub === 'function') unsub();
+      });
     }
 
     console.log('[test] Connection status test passed');

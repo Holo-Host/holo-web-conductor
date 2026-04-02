@@ -193,7 +193,7 @@ async function registerContextAgentsWithLinker(context: HappContext): Promise<vo
 }
 
 // Wire executor event callbacks
-executor.onWebSocketStateChange((state, authenticated) => {
+executor.onWebSocketStateChange(async (state, authenticated) => {
   logLinker.debug(`WebSocket state changed: ${state} authenticated: ${authenticated}`);
   connectionStatusManager.update({
     wsHealthy: state === "connected",
@@ -202,6 +202,23 @@ executor.onWebSocketStateChange((state, authenticated) => {
     // It will be re-populated from pong on next connection.
     peerCount: state === "connected" ? connectionStatusManager.getStatus().peerCount : undefined,
   });
+
+  // On reconnect, the WS service may have lost its agent registrations
+  // (e.g., Firefox event page suspension cleared in-memory state, or
+  // handleClose didn't fire before the reconnect timer). Re-register
+  // all agents from known hApp contexts so authentication can proceed.
+  if (state === "connected" && !authenticated) {
+    try {
+      const contexts = await happContextManager.listContexts();
+      for (const context of contexts) {
+        if (context.enabled) {
+          await registerContextAgentsWithLinker(context);
+        }
+      }
+    } catch (err) {
+      logLinker.warn('Failed to re-register agents on reconnect:', err);
+    }
+  }
 });
 
 executor.onRemoteSignal((data) => {
