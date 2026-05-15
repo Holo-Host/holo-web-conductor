@@ -52,5 +52,6 @@ oversized entry or link tag commits locally and is only rejected later by peers.
 - Counterfeit/signature verification (HWC signs; never receives foreign actions
   on the author path).
 - DHT-dependent sys validation (dependency resolution, warrants, countersigning).
-- `UpdateTypeMismatch` — needs `update.ts` to derive entry type from the original
-  action; tracked as a separate follow-up.
+- `UpdateTypeMismatch` — addressed in a separate commit: `update.ts` now derives
+  the new entry type from the original action, making the types equal by
+  construction (no runtime check needed).

@@ -1152,6 +1152,7 @@ These need no check; the host function cannot produce a violating value.
 | `prev_action` links the chain head | host fns: `chainHead.actionHash` |
 | Author is the chain author, DNA action at genesis | `cellId` agent key; `storage/genesis.ts` |
 | Agent / DNA / `AgentValidationPkg` ordering | `storage/genesis.ts` builds the genesis records |
+| Update entry type matches the original (`UpdateTypeMismatch`) | `update.ts` copies `entryType` from the resolved original action |
 
 ### Checked — depends on guest input, must be validated
 
@@ -1174,9 +1175,6 @@ rolls back the transaction.
 - **DHT-dependent sys validation** — dependency resolution, warrants,
   countersigning session integrity. These require network state HWC does not hold.
 - **Action-after-`CloseChain`** — N/A: HWC exposes no `close_chain` host function.
-- **`UpdateTypeMismatch`** — known gap: `update.ts` derives the new entry type
-  from the manifest rather than the original action, so a type mismatch cannot be
-  detected. Tracked as a follow-up.
 
 **When adding a pre-commit invariant:** if the host function fully controls the
 value, make it correct by construction and document it above. If the guest
