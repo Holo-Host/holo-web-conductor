@@ -12,6 +12,7 @@ import { validateWasmDeleteInput } from "../wasm-io-types";
 import { computeActionHashV2, serializeAction } from "../../hash";
 import { buildDeleteAction } from "../../types/holochain-serialization";
 import { signAction } from "../../signing";
+import { checkPrevTimestamp } from "../sys-validate";
 
 /**
  * delete host function implementation
@@ -43,6 +44,9 @@ export const deleteEntry: HostFunctionImpl = (context, inputPtr, inputLen) => {
   const prevActionHash = chainHead ? chainHead.actionHash : null;
   const timestampMicros = Date.now() * 1000; // Microseconds as number for serialization
   const timestampBigInt = BigInt(timestampMicros); // BigInt for storage
+
+  // Pre-commit sys validation: timestamp must not precede the chain head
+  checkPrevTimestamp(timestampMicros, chainHead);
 
   // Build action using type-safe builder (ensures correct field ordering for serialization)
   const serializableAction = buildDeleteAction({

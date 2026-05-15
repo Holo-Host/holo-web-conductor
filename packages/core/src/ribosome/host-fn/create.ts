@@ -12,6 +12,7 @@ import { validateWasmCreateInput, type WasmCreateInput } from "../wasm-io-types"
 import { computeAppEntryHash, computeActionHashV2, serializeAction } from "../../hash";
 import { buildCreateAction, buildAppEntryType } from "../../types/holochain-serialization";
 import { signAction } from "../../signing";
+import { checkEntrySize, checkPrevTimestamp } from "../sys-validate";
 
 /**
  * create host function implementation
@@ -32,6 +33,9 @@ export const create: HostFunctionImpl = (context, inputPtr, inputLen) => {
   // Extract entry content from the validated structure
   const entryContent = input.entry.entry;
 
+  // Pre-commit sys validation: entry size limit (checked, not constructed)
+  checkEntrySize(entryContent);
+
   // Hash the entry - App entries hash the serialized Entry enum { entry_type: "App", entry: content }
   const entryHash = computeAppEntryHash(entryContent);
 
@@ -44,6 +48,9 @@ export const create: HostFunctionImpl = (context, inputPtr, inputLen) => {
   const prevActionHash = chainHead ? chainHead.actionHash : null;
   const timestampMicros = Date.now() * 1000; // Microseconds as number for serialization
   const timestampBigInt = BigInt(timestampMicros); // BigInt for storage
+
+  // Pre-commit sys validation: timestamp must not precede the chain head
+  checkPrevTimestamp(timestampMicros, chainHead);
 
   // Extract entry type from entry_location for storage format
   const entryType: AppEntryType = {

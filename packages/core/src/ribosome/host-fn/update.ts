@@ -12,6 +12,7 @@ import { validateWasmUpdateInput } from "../wasm-io-types";
 import { computeAppEntryHash, computeActionHashV2, serializeAction } from "../../hash";
 import { buildUpdateAction, buildAppEntryType } from "../../types/holochain-serialization";
 import { signAction } from "../../signing";
+import { checkEntrySize, checkPrevTimestamp } from "../sys-validate";
 
 /**
  * update host function implementation
@@ -30,6 +31,9 @@ export const update: HostFunctionImpl = (context, inputPtr, inputLen) => {
 
   // Extract entry content from validated input
   const entryContent = input.entry.entry;
+
+  // Pre-commit sys validation: entry size limit (checked, not constructed)
+  checkEntrySize(entryContent);
 
   // Get entry type from original action to maintain consistency
   // Or from manifest as fallback
@@ -56,6 +60,9 @@ export const update: HostFunctionImpl = (context, inputPtr, inputLen) => {
   const prevActionHash = chainHead ? chainHead.actionHash : null;
   const timestampMicros = Date.now() * 1000; // Microseconds as number for serialization
   const timestampBigInt = BigInt(timestampMicros); // BigInt for storage
+
+  // Pre-commit sys validation: timestamp must not precede the chain head
+  checkPrevTimestamp(timestampMicros, chainHead);
 
   // Build serializable entry type for action
   const serializableEntryType = buildAppEntryType({
