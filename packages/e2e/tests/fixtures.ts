@@ -13,6 +13,7 @@ import { withExtension } from 'playwright-webextext';
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import { readFile } from 'fs/promises';
+import { readFileSync } from 'fs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -1042,7 +1043,68 @@ export async function startSignalTest(
 // Export URLs for tests
 export { ZIPTEST_UI_URL };
 export const LINKER_URL = process.env.LINKER_URL ?? 'http://localhost:8000';
-export const MEWSFEED_UI_URL = `http://localhost:8082?runtime=hwc&linkerUrl=${encodeURIComponent(LINKER_URL)}`;
+
+/** Read a sandbox state file written by e2e-test-setup.sh, or null if absent. */
+function readSandboxFileSync(name: string): string | null {
+  try {
+    return readFileSync(join(SANDBOX_DIR, name), 'utf-8').trim() || null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Joining service URL, present when the e2e env started a local joining
+ * service (mewsfeed). When set, the mewsfeed UI is pointed at it via the
+ * `joiningServiceUrl` query override so the test exercises the invite-code
+ * join flow.
+ */
+export const JOINING_SERVICE_URL = readSandboxFileSync('joining_service_url.txt');
+const JOINING_INVITE_PREFIX = readSandboxFileSync('joining_invite_prefix.txt');
+
+export const MEWSFEED_UI_URL =
+  `http://localhost:8082?runtime=hwc&linkerUrl=${encodeURIComponent(LINKER_URL)}` +
+  (JOINING_SERVICE_URL
+    ? `&joiningServiceUrl=${encodeURIComponent(JOINING_SERVICE_URL)}`
+    : '');
+
+/**
+ * Per-agent single-use invite code for the joining flow, or null if the env
+ * has no joining service. Codes are single-use, so each agent gets its own.
+ */
+export function inviteCodeFor(agentName: string): string | null {
+  return JOINING_INVITE_PREFIX ? `${JOINING_INVITE_PREFIX}${agentName}` : null;
+}
+
+/**
+ * Complete the joining-service invite-code form rendered by connectWithJoiningUI.
+ *
+ * connectWithJoiningUI appends a <joining-claims-form-sl> element to the page
+ * when interactive claims are required. This fills the invite-code field and
+ * submits, unblocking hApp install. No-op if the form never appears (e.g. no
+ * joining service configured).
+ */
+export async function completeJoiningFlow(
+  page: Page,
+  inviteCode: string,
+  timeout = 30000,
+): Promise<void> {
+  const form = page.locator('joining-claims-form-sl');
+  try {
+    await form.waitFor({ state: 'attached', timeout });
+  } catch {
+    console.log('[completeJoiningFlow] No joining form appeared — skipping');
+    return;
+  }
+  console.log('[completeJoiningFlow] Joining form appeared, entering invite code');
+  const input = form.locator('sl-input input');
+  await input.waitFor({ state: 'visible', timeout });
+  await input.fill(inviteCode);
+  await form.locator('sl-button[variant="primary"]').click();
+  // The form is removed once claims are submitted.
+  await form.waitFor({ state: 'detached', timeout }).catch(() => {});
+  console.log('[completeJoiningFlow] Invite code submitted');
+}
 
 // ============================================================================
 // Mewsfeed Testing Helpers

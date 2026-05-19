@@ -41,6 +41,11 @@ LINKER_DIR="${H2HC_LINKER_DIR:-$PROJECT_DIR/../h2hc-linker}"
 LINKER_BINARY="$LINKER_DIR/target/release/h2hc-linker"
 LINKER_PGREP_PATTERN="target/release/h2hc-linker"
 
+# Joining service configuration (mewsfeed only — exercises the invite-code flow)
+JOINING_SERVICE_DIR="${JOINING_SERVICE_DIR:-$PROJECT_DIR/../joining-service}"
+JOINING_SERVICE_PORT=8001
+JOINING_INVITE_CODE="E2E-TEST-CODE"
+
 # Parse arguments
 COMMAND=""
 for arg in "$@"; do
@@ -162,8 +167,9 @@ start_bootstrap_server() {
     log_info "Waiting for bootstrap server to start..."
     for i in {1..10}; do
         # Look for the machine-readable format: #kitsune2_bootstrap_srv#listening#127.0.0.1:PORT#
-        if grep -q "#kitsune2_bootstrap_srv#listening#" bootstrap.log 2>/dev/null; then
-            BOOTSTRAP_ADDR=$(grep "#kitsune2_bootstrap_srv#listening#" bootstrap.log | head -1 | sed 's/.*#kitsune2_bootstrap_srv#listening#\([^#]*\)#.*/\1/')
+        # -a: bootstrap.log contains ANSI/binary content, so force grep to treat it as text
+        if grep -aq "#kitsune2_bootstrap_srv#listening#" bootstrap.log 2>/dev/null; then
+            BOOTSTRAP_ADDR=$(grep -a "#kitsune2_bootstrap_srv#listening#" bootstrap.log | head -1 | sed 's/.*#kitsune2_bootstrap_srv#listening#\([^#]*\)#.*/\1/')
             if [ -n "$BOOTSTRAP_ADDR" ]; then
                 log_info "Bootstrap server listening on: $BOOTSTRAP_ADDR"
                 echo "$BOOTSTRAP_ADDR" > bootstrap_addr.txt
@@ -609,6 +615,85 @@ start_mewsfeed_ui() {
     exit 1
 }
 
+# Start the joining service (mewsfeed only — exercises the invite-code join flow).
+# Configured with invite_code auth and a fixed per-agent code pool so the e2e
+# test can complete a real join. linker_registrations points provisions at the
+# local linker; happ_bundle_url points at the happ served by the mewsfeed UI.
+start_joining_service() {
+    if [ "$HAPP_NAME" != "mewsfeed" ]; then
+        return 0
+    fi
+
+    log_info "Starting joining service..."
+
+    if [ ! -d "$JOINING_SERVICE_DIR" ]; then
+        log_error "Joining service directory not found: $JOINING_SERVICE_DIR"
+        log_info "Set JOINING_SERVICE_DIR to the joining-service repo path."
+        exit 1
+    fi
+
+    if [ ! -f "$JOINING_SERVICE_DIR/dist/server.js" ]; then
+        log_info "Building joining service..."
+        (cd "$JOINING_SERVICE_DIR" && npm run build) || {
+            log_error "Joining service build failed"
+            exit 1
+        }
+    fi
+
+    if pgrep -f "dist/server.js $SANDBOX_DIR/joining-config.json" > /dev/null 2>&1; then
+        log_warn "Joining service already running on port $JOINING_SERVICE_PORT"
+        return 0
+    fi
+
+    # Per-agent invite codes (codes are single-use; the test uses <prefix><agent>)
+    cat > "$SANDBOX_DIR/joining-config.json" <<EOF
+{
+  "happ": {
+    "id": "mewsfeed",
+    "name": "Mewsfeed",
+    "happ_bundle_url": "http://localhost:$MEWSFEED_UI_PORT/mewsfeed.happ"
+  },
+  "auth_methods": ["invite_code"],
+  "invite_codes": ["${JOINING_INVITE_CODE}alice", "${JOINING_INVITE_CODE}bob"],
+  "session": { "store": "memory" },
+  "port": $JOINING_SERVICE_PORT,
+  "linker_registrations": ["http://localhost:$LINKER_PORT"]
+}
+EOF
+
+    node "$JOINING_SERVICE_DIR/dist/server.js" "$SANDBOX_DIR/joining-config.json" \
+        > "$SANDBOX_DIR/joining-service.log" 2>&1 &
+    JOINING_PID=$!
+    echo "$JOINING_PID" > "$SANDBOX_DIR/joining-service.pid"
+
+    for i in {1..20}; do
+        if curl -s "http://localhost:$JOINING_SERVICE_PORT/v1/info" > /dev/null 2>&1; then
+            echo "http://localhost:$JOINING_SERVICE_PORT/v1" > "$SANDBOX_DIR/joining_service_url.txt"
+            echo "$JOINING_INVITE_CODE" > "$SANDBOX_DIR/joining_invite_prefix.txt"
+            log_info "Joining service started on port $JOINING_SERVICE_PORT"
+            return 0
+        fi
+        sleep 0.5
+    done
+
+    log_error "Joining service failed to start. Check $SANDBOX_DIR/joining-service.log"
+    exit 1
+}
+
+# Stop the joining service
+stop_joining_service() {
+    if [ -f "$SANDBOX_DIR/joining-service.pid" ]; then
+        JOINING_PID=$(cat "$SANDBOX_DIR/joining-service.pid")
+        if kill -0 "$JOINING_PID" 2>/dev/null; then
+            log_info "Stopping joining service (PID $JOINING_PID)..."
+            kill "$JOINING_PID" 2>/dev/null || true
+        fi
+        rm -f "$SANDBOX_DIR/joining-service.pid"
+    fi
+    pkill -f "dist/server.js $SANDBOX_DIR/joining-config.json" 2>/dev/null || true
+    rm -f "$SANDBOX_DIR/joining_service_url.txt" "$SANDBOX_DIR/joining_invite_prefix.txt"
+}
+
 # Stop mewsfeed UI server
 stop_mewsfeed_ui() {
     if [ -f "$SANDBOX_DIR/mewsfeed-ui.pid" ]; then
@@ -714,6 +799,7 @@ stop_services() {
     # Stop UI servers if running
     stop_ziptest_ui 2>/dev/null || true
     stop_mewsfeed_ui 2>/dev/null || true
+    stop_joining_service 2>/dev/null || true
 
     # Stop linker first
     pause_linker 2>/dev/null || true
@@ -893,6 +979,8 @@ case "$COMMAND" in
         # Start UI server for the selected hApp
         start_ziptest_ui
         start_mewsfeed_ui
+        # Start joining service (mewsfeed only)
+        start_joining_service
         show_status
         echo ""
         save_dna_hash
