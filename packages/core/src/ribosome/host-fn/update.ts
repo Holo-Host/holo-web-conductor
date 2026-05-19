@@ -12,6 +12,7 @@ import { validateWasmUpdateInput } from "../wasm-io-types";
 import { computeAppEntryHash, computeActionHashV2, serializeAction } from "../../hash";
 import { buildUpdateAction, buildAppEntryType } from "../../types/holochain-serialization";
 import { signAction } from "../../signing";
+import { checkEntrySize, checkPrevTimestamp } from "../sys-validate";
 
 /**
  * update host function implementation
@@ -31,23 +32,27 @@ export const update: HostFunctionImpl = (context, inputPtr, inputLen) => {
   // Extract entry content from validated input
   const entryContent = input.entry.entry;
 
-  // Get entry type from original action to maintain consistency
-  // Or from manifest as fallback
-  const manifest = callContext.dnaManifest;
-  const currentZome = manifest?.integrity_zomes?.find(z => z.name === callContext.zome);
-  const zomeIndex = currentZome?.index ?? 0;
-  const entryDefIndex = 0; // Will be overridden from original action if available
+  // Pre-commit sys validation: entry size limit (checked, not constructed)
+  checkEntrySize(entryContent);
 
   // Hash the new entry - App entries hash the serialized Entry enum { entry_type: "App", entry: content }
   const entryHash = computeAppEntryHash(entryContent);
 
-  // Get original action to retrieve original entry hash
+  // Get original action to retrieve original entry hash and type.
+  // The new entry type is taken from the original action so it always equals
+  // the original's -- Holochain rejects an Update whose entry type differs
+  // (UpdateTypeMismatch), and deriving it here makes that hold by construction.
   const originalAction = storage.getAction(input.original_action_address);
   if (!originalAction || !isEntryAction(originalAction)) {
     throw new Error("Original action not found or not an entry-creating action");
   }
 
+  if (!originalAction.entryType) {
+    throw new Error("Original action has no app entry type; cannot update it");
+  }
   const originalEntryHash = originalAction.entryHash;
+  const zomeIndex = originalAction.entryType.zome_id;
+  const entryDefIndex = originalAction.entryType.entry_index;
 
   const [dnaHash, agentPubKey] = callContext.cellId;
   const chainHead = storage.getChainHead(dnaHash, agentPubKey);
@@ -56,6 +61,9 @@ export const update: HostFunctionImpl = (context, inputPtr, inputLen) => {
   const prevActionHash = chainHead ? chainHead.actionHash : null;
   const timestampMicros = Date.now() * 1000; // Microseconds as number for serialization
   const timestampBigInt = BigInt(timestampMicros); // BigInt for storage
+
+  // Pre-commit sys validation: timestamp must not precede the chain head
+  checkPrevTimestamp(timestampMicros, chainHead);
 
   // Build serializable entry type for action
   const serializableEntryType = buildAppEntryType({

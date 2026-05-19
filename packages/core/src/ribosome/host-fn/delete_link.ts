@@ -11,6 +11,7 @@ import type { DeleteLinkAction } from "../../storage/types";
 import { computeActionHashV2, serializeAction } from "../../hash";
 import { buildDeleteLinkAction } from "../../types/holochain-serialization";
 import { signAction } from "../../signing";
+import { checkPrevTimestamp } from "../sys-validate";
 
 /**
  * Delete link input structure
@@ -48,6 +49,9 @@ export const deleteLink: HostFunctionImpl = (context, inputPtr, inputLen) => {
   const prevActionHash = chainHead ? chainHead.actionHash : null;
   const timestampMicros = Date.now() * 1000; // Microseconds as number for serialization
   const timestampBigInt = BigInt(timestampMicros); // BigInt for storage
+
+  // Pre-commit sys validation: timestamp must not precede the chain head
+  checkPrevTimestamp(timestampMicros, chainHead);
 
   // Build action using type-safe builder (ensures correct field ordering for serialization)
   const serializableAction = buildDeleteLinkAction({

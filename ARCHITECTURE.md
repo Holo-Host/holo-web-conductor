@@ -1125,6 +1125,64 @@ HTTP with sync XHR handles DHT queries (get, get_links) -- required by the synch
 
 ---
 
+## System Validation: Constructed vs. Checked
+
+Holochain runs two validation passes on every record: **system validation**
+(`sys_validate.rs` — structural/protocol integrity, runs on the conductor) and
+**app validation** (the integrity zome `validate` callback — application rules).
+
+HWC runs **app validation** inline before committing (`ribosome/validate.ts`,
+invoked from `ribosome/index.ts` after the zome function returns; a failure rolls
+back the transaction). It does **not** run a separate sys-validation pass. This is
+deliberate: HWC only authors its own source chain, it never ingests foreign
+actions on the commit path, so most sys-validation invariants are satisfied
+*by construction* rather than by checking.
+
+The distinction below governs where new pre-commit invariants belong.
+
+### Constructed — guaranteed by how host functions build the action
+
+These need no check; the host function cannot produce a violating value.
+
+| Invariant | Where it is constructed |
+|---|---|
+| Action / entry hashes match content | `computeActionHashV2`, `computeAppEntryHash` (`hash/index.ts`) |
+| Signature is valid for the action | `signAction` over the serialized action bytes (`signing/`) |
+| `action_seq` is `prev + 1` | host fns: `chainHead.actionSeq + 1` |
+| `prev_action` links the chain head | host fns: `chainHead.actionHash` |
+| Author is the chain author, DNA action at genesis | `cellId` agent key; `storage/genesis.ts` |
+| Agent / DNA / `AgentValidationPkg` ordering | `storage/genesis.ts` builds the genesis records |
+| Update entry type matches the original (`UpdateTypeMismatch`) | `update.ts` copies `entryType` from the resolved original action |
+
+### Checked — depends on guest input, must be validated
+
+These cannot be guaranteed by construction because the guest supplies the value.
+They are enforced by `ribosome/sys-validate.ts`, called inline by the host
+functions before any record is buffered. A thrown error aborts the zome call and
+rolls back the transaction.
+
+| Check | Function | Host fns | Reference |
+|---|---|---|---|
+| Entry size <= 4 MB | `checkEntrySize` | create, update | `sys_validate.rs` `check_entry_size` |
+| Link tag size <= 1 KB | `checkTagSize` | create_link | `sys_validate.rs` `check_tag_size` |
+| Timestamp >= chain head | `checkPrevTimestamp` | all five | `sys_validate.rs` `check_prev_timestamp` |
+| Update/Delete/DeleteLink reference exists and is the right action kind | inline in `update.ts` / `delete.ts` / `delete_link.ts` | update, delete, delete_link | `sys_validate.rs` `check_update_reference` etc. |
+
+### Out of scope
+
+- **Counterfeit / signature verification of foreign actions** — HWC signs its own
+  actions; it never validates received actions on the commit path.
+- **DHT-dependent sys validation** — dependency resolution, warrants,
+  countersigning session integrity. These require network state HWC does not hold.
+- **Action-after-`CloseChain`** — N/A: HWC exposes no `close_chain` host function.
+
+**When adding a pre-commit invariant:** if the host function fully controls the
+value, make it correct by construction and document it above. If the guest
+supplies the value, add a `checkX` function to `ribosome/sys-validate.ts` and call
+it from the relevant host function(s).
+
+---
+
 ## Implementing Host Functions
 
 Host functions bridge WASM zome code to the TypeScript conductor. All follow the same pattern.

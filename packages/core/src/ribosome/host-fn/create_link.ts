@@ -11,6 +11,7 @@ import type { CreateLinkAction, Link } from "../../storage/types";
 import { computeActionHashV2, serializeAction } from "../../hash";
 import { buildCreateLinkAction } from "../../types/holochain-serialization";
 import { signAction } from "../../signing";
+import { checkTagSize, checkPrevTimestamp } from "../sys-validate";
 
 /**
  * Create link input structure (matches Holochain HDK CreateLinkInput)
@@ -74,6 +75,10 @@ export const createLink: HostFunctionImpl = (context, inputPtr, inputLen) => {
   const prevActionHash = chainHead ? chainHead.actionHash : null;
   const timestampMicros = Date.now() * 1000; // Microseconds as number for serialization
   const timestampBigInt = BigInt(timestampMicros); // BigInt for storage
+
+  // Pre-commit sys validation: link tag size limit and timestamp ordering
+  checkTagSize(input.tag);
+  checkPrevTimestamp(timestampMicros, chainHead);
 
   // Build action using type-safe builder (ensures correct field ordering for serialization)
   const tag = input.tag;

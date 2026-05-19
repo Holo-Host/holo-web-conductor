@@ -20,6 +20,8 @@ import {
   waitForExtensionReady,
   createMewsfeedProfile,
   createMew,
+  completeJoiningFlow,
+  inviteCodeFor,
   MEWSFEED_UI_URL,
   type AgentContext,
 } from './fixtures';
@@ -50,6 +52,19 @@ test.describe('mewsfeed multi-agent e2e', () => {
     console.log('[test] Waiting for extension ready...');
     await waitForExtensionReady(alice.page, 60000);
     await waitForExtensionReady(bob.page, 60000);
+
+    // --- Complete the joining-service invite-code flow ---
+    // When the env has a joining service, the mewsfeed UI renders an
+    // invite-code form that blocks hApp install until claims are submitted.
+    const aliceCode = inviteCodeFor('alice');
+    const bobCode = inviteCodeFor('bob');
+    if (aliceCode && bobCode) {
+      console.log('[test] Completing joining flow (invite code)...');
+      await completeJoiningFlow(alice.page, aliceCode);
+      await completeJoiningFlow(bob.page, bobCode);
+    } else {
+      console.log('[test] No joining service configured — skipping invite code');
+    }
 
     // Wait for app to install hApp and initialize WASM
     console.log('[test] Waiting for hApp initialization...');
