@@ -222,12 +222,23 @@ export function storedEntryToClientEntry(stored: StoredEntry): Entry {
 /**
  * Convert a stored entry to RecordEntry format for building a Record.
  *
- * `undefined` (no stored entry) maps to `NotApplicable` - the storage layer
- * doesn't currently distinguish "no entry" from "private, not disclosed"
- * (there's no visibility field on `StoredAction`/`StoredEntry`), and
- * `produceOpsFromRecord` treats every non-`Present` `RecordEntry` state
- * identically (see `produce-ops.ts`), so the specific choice among
- * `Hidden`/`NotApplicable`/`NotStored` doesn't affect op production.
+ * `undefined` (no stored entry) maps to `NotApplicable`, which
+ * `produce-ops.ts`'s `opEntryFromRecordEntry` (a faithful port of Rust's
+ * `record_entry_to_op_entry`) maps to `OpEntry::ActionOnly` - correct for
+ * actions with no associated entry at all (`Dna`, `Delete`, `CreateLink`,
+ * etc.).
+ *
+ * Known gap: for a `Create`/`Update` action whose entry is private and not
+ * disclosed, Rust would report `RecordEntry::Hidden` (-> `OpEntry::Hidden`)
+ * rather than `NotApplicable` (-> `OpEntry::ActionOnly`) - but the storage
+ * layer doesn't currently track entry visibility (no field on
+ * `StoredAction`/`StoredEntry`), so this function can't distinguish "no
+ * entry exists" from "entry exists but is private" and always reports
+ * `NotApplicable` when no `StoredEntry` is passed. This only diverges from
+ * Rust for a private, undisclosed entry on a `Create`/`Update` action - a
+ * case that doesn't arise from today's storage layer (entries are always
+ * treated as `"Public"`, see `entryTypeFromStored` above), so it's not
+ * exercised in practice yet.
  */
 export function storedEntryToRecordEntry(stored: StoredEntry | undefined): RecordEntry {
   if (!stored) {
