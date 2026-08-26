@@ -77,6 +77,7 @@
 | 29.8 | 📋 | Consistent error handling strategy |
 | 29.9 | 📋 | Fix @msgpack/msgpack version mismatch |
 | 29.10 | 📋 | Improve CONTRIBUTING.md for AI instruction clarity |
+| 31 | ⏳ | Holochain 0.7 upgrade (HWC 0.2) — 30 reserved for pouch branch |
 | CI | ✅ | GitHub Actions CI for HWC and h2hc-linker |
 | CI-R | ✅ | Release Workflows (tag-triggered, extension + linker) |
 | Meta-1 | 📋 | Process Review (periodic) |
