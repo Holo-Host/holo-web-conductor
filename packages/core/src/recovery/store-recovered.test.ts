@@ -30,6 +30,10 @@ const alwaysVerify = () => true;
  * - timestamp is bigint (microseconds) not number
  * - entry_type uses storage format { zome_id, entry_index } not wire { App: {...} }
  * These divergences are handled by recovery code via flatAction() and toBytes().
+ *
+ * Holochain 0.7 also splits Action into `{ header, data }`: header carries
+ * author/timestamp/action_seq/prev_action, data carries the internally-tagged
+ * per-variant payload (`{ type: "Create", ... }`).
  */
 function wireSignedAction(data: Record<string, unknown>): SignedActionHashed {
   return data as unknown as SignedActionHashed;
@@ -41,12 +45,17 @@ function wireEntry(data: Record<string, unknown>): Entry {
 }
 
 /**
- * Get mutable wire-format content from a SignedActionHashed for test mutations.
+ * Get mutable wire-format header from a SignedActionHashed for test mutations.
  * Test data is constructed via wireSignedAction() so the runtime object is a plain
  * JS object -- this cast lets tests modify fields to simulate wire-format edge cases.
  */
-function mutableContent(signedAction: SignedActionHashed): Record<string, unknown> {
-  return signedAction.hashed.content as unknown as Record<string, unknown>;
+function mutableHeader(signedAction: SignedActionHashed): Record<string, unknown> {
+  return (signedAction.hashed.content as unknown as { header: Record<string, unknown> }).header;
+}
+
+/** Get mutable wire-format data payload from a SignedActionHashed for test mutations. */
+function mutableData(signedAction: SignedActionHashed): Record<string, unknown> {
+  return (signedAction.hashed.content as unknown as { data: Record<string, unknown> }).data;
 }
 
 /** Get mutable view of SignedActionHashed for test mutations (e.g., replacing signature). */
@@ -109,13 +118,17 @@ function makeCreateRecord(seq: number, opts?: {
       hashed: {
         hash: actionHash,
         content: {
-          type: 'Create',
-          action_seq: seq,
-          timestamp: BigInt(seq) * BigInt(1_000_000),
-          author,
-          prev_action: prevAction,
-          entry_hash: entryHash,
-          entry_type: entryType,
+          header: {
+            action_seq: seq,
+            timestamp: BigInt(seq) * BigInt(1_000_000),
+            author,
+            prev_action: prevAction,
+          },
+          data: {
+            type: 'Create',
+            entry_hash: entryHash,
+            entry_type: entryType,
+          },
         },
       },
       signature: new Uint8Array(64).fill(0xab),
@@ -144,15 +157,19 @@ function makeUpdateRecord(seq: number, opts: {
       hashed: {
         hash: actionHash,
         content: {
-          type: 'Update',
-          action_seq: seq,
-          timestamp: BigInt(seq) * BigInt(1_000_000),
-          author: agentPubKey,
-          prev_action: prevAction,
-          entry_hash: entryHash,
-          entry_type: { zome_id: 0, entry_index: 1 },
-          original_action_address: opts.originalActionHash,
-          original_entry_address: opts.originalEntryHash,
+          header: {
+            action_seq: seq,
+            timestamp: BigInt(seq) * BigInt(1_000_000),
+            author: agentPubKey,
+            prev_action: prevAction,
+          },
+          data: {
+            type: 'Update',
+            entry_hash: entryHash,
+            entry_type: { zome_id: 0, entry_index: 1 },
+            original_action_address: opts.originalActionHash,
+            original_entry_address: opts.originalEntryHash,
+          },
         },
       },
       signature: new Uint8Array(64).fill(0xcd),
@@ -179,13 +196,17 @@ function makeDeleteRecord(seq: number, opts: {
       hashed: {
         hash: actionHash,
         content: {
-          type: 'Delete',
-          action_seq: seq,
-          timestamp: BigInt(seq) * BigInt(1_000_000),
-          author: agentPubKey,
-          prev_action: prevAction,
-          deletes_address: opts.deletesActionHash,
-          deletes_entry_address: opts.deletesEntryHash,
+          header: {
+            action_seq: seq,
+            timestamp: BigInt(seq) * BigInt(1_000_000),
+            author: agentPubKey,
+            prev_action: prevAction,
+          },
+          data: {
+            type: 'Delete',
+            deletes_address: opts.deletesActionHash,
+            deletes_entry_address: opts.deletesEntryHash,
+          },
         },
       },
       signature: new Uint8Array(64).fill(0xef),
@@ -214,16 +235,20 @@ function makeCreateLinkRecord(seq: number, opts: {
       hashed: {
         hash: actionHash,
         content: {
-          type: 'CreateLink',
-          action_seq: seq,
-          timestamp: BigInt(seq) * BigInt(1_000_000),
-          author: agentPubKey,
-          prev_action: prevAction,
-          base_address: opts.baseAddress,
-          target_address: opts.targetAddress,
-          zome_index: 0,
-          link_type: opts.linkType ?? 3,
-          tag: opts.tag ?? new Uint8Array([0x01, 0x02]),
+          header: {
+            action_seq: seq,
+            timestamp: BigInt(seq) * BigInt(1_000_000),
+            author: agentPubKey,
+            prev_action: prevAction,
+          },
+          data: {
+            type: 'CreateLink',
+            base_address: opts.baseAddress,
+            target_address: opts.targetAddress,
+            zome_index: 0,
+            link_type: opts.linkType ?? 3,
+            tag: opts.tag ?? new Uint8Array([0x01, 0x02]),
+          },
         },
       },
       signature: new Uint8Array(64).fill(0xdd),
@@ -245,11 +270,16 @@ function makeDnaRecord(): RecoveredRecord {
       hashed: {
         hash: actionHash,
         content: {
-          type: 'Dna',
-          action_seq: 0,
-          timestamp: BigInt(1_000_000),
-          author: agentPubKey,
-          hash: dnaHash,
+          header: {
+            action_seq: 0,
+            timestamp: BigInt(1_000_000),
+            author: agentPubKey,
+            prev_action: null,
+          },
+          data: {
+            type: 'Dna',
+            dna_hash: dnaHash,
+          },
         },
       },
       signature: new Uint8Array(64).fill(0x11),
@@ -402,7 +432,7 @@ describe('buildStorageAction', () => {
     const fallback = mockAgentPubKey(77);
     const record = makeCreateRecord(1);
     // Remove author from content to test fallback
-    mutableContent(record.signedAction).author = undefined;
+    mutableHeader(record.signedAction).author = undefined;
     const action = buildStorageAction(record, fallback);
 
     expect(action.author).toEqual(fallback);
@@ -411,7 +441,7 @@ describe('buildStorageAction', () => {
   it('converts Array author to Uint8Array (JSON round-trip)', () => {
     const record = makeCreateRecord(1);
     // Simulate JSON round-trip turning Uint8Array into plain Array
-    mutableContent(record.signedAction).author = Array.from(agentPubKey);
+    mutableHeader(record.signedAction).author = Array.from(agentPubKey);
     const action = buildStorageAction(record, agentPubKey);
 
     expect(action.author).toBeInstanceOf(Uint8Array);
@@ -438,7 +468,7 @@ describe('buildStorageAction', () => {
   it('converts wire-format entry_type { App: { ... } } to storage format { zome_id, entry_index }', () => {
     const record = makeCreateRecord(1);
     // Simulate wire format from linker
-    mutableContent(record.signedAction).entry_type = {
+    mutableData(record.signedAction).entry_type = {
       App: { entry_index: 3, zome_index: 1, visibility: 'Public' },
     };
     const action = buildStorageAction(record, agentPubKey);
@@ -448,7 +478,7 @@ describe('buildStorageAction', () => {
 
   it('converts wire-format "AgentPubKey" entry_type to null', () => {
     const record = makeCreateRecord(1);
-    mutableContent(record.signedAction).entry_type = 'AgentPubKey';
+    mutableData(record.signedAction).entry_type = 'AgentPubKey';
     const action = buildStorageAction(record, agentPubKey);
 
     expect((action as FlatStoredAction).entryType).toBeNull();
@@ -520,7 +550,7 @@ describe('buildStorageEntry', () => {
       entry_type: 'App',
       entry: new Uint8Array([5, 6, 7]),
     });
-    mutableContent(record.signedAction).entry_type = {
+    mutableData(record.signedAction).entry_type = {
       App: { entry_index: 2, zome_index: 0, visibility: 'Public' },
     };
 
@@ -537,7 +567,7 @@ describe('buildStorageEntry', () => {
       entry_type: 'Agent',
       entry: new Uint8Array([8, 9]),
     });
-    mutableContent(record.signedAction).entry_type = 'AgentPubKey';
+    mutableData(record.signedAction).entry_type = 'AgentPubKey';
 
     const result = buildStorageEntry(record, entryHash);
 

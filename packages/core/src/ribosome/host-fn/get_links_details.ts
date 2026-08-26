@@ -56,7 +56,6 @@ function buildCreateLinkSignedAction(link: NetworkLink): SignedActionHashed {
     zome_index: link.zome_index,
     link_type: link.link_type,
     tag: link.tag,
-    weight: link.weight,
   });
 
   return {
