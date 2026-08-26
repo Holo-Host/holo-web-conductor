@@ -6,9 +6,19 @@
  * Otherwise queries the network via linker since HWC is a zero-arc node.
  *
  * Input: GetAgentActivityInput { agent_pubkey, chain_query_filter, activity_request, get_options }
- * Output: AgentActivity { valid_activity, rejected_activity, status, highest_observed, warrants }
+ * Output: AgentActivityStatus { valid_activity, rejected_activity, status, highest_observed, warrants }
+ *   (0.7 rename of the 0.6 `AgentActivity` response struct — same fields, see
+ *   holochain_zome_types::query::AgentActivityStatus)
  *
  * For HWC (zero-arc), queries the network via linker for other agents' data.
+ *
+ * `get_options` (holochain_zome_types::entry::GetOptions — strategy,
+ * remote_agent_count, timeout_ms, as_race) is accepted per the 0.7 4-field
+ * input but not acted on: the self/other split below already decides
+ * local-vs-network unconditionally (self is always local source-chain data;
+ * any other agent always requires the network since HWC holds no DHT shard),
+ * so none of GetOptions' network-tuning knobs change behavior for a zero-arc
+ * node. This mirrors how `get` only honors `strategy` in compatibility mode.
  */
 
 import { HostFunctionImpl } from "./base";

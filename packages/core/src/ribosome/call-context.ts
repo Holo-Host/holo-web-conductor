@@ -98,6 +98,27 @@ export interface CallContext {
 
   /** Whether this context is running inside a validate callback */
   isValidationContext?: boolean;
+
+  /**
+   * Whether this context is running inside the DNA's `init` callback.
+   *
+   * `get_init_properties` only returns `Some(InitProperties)` while this is
+   * true; outside of init it always returns `None` (matches Rust's
+   * get_init_properties host fn, which checks `HostContext::Init`).
+   */
+  isInitCallback?: boolean;
+
+  /**
+   * Opaque init properties bytes (msgpack `SerializedBytes`), sourced from
+   * `RoleSettings::Provisioned.init_properties` at install time.
+   *
+   * `null`/`undefined` means none were supplied for this role. `callZome()`
+   * threads this through from `ZomeCallRequest.initProperties`; persisting
+   * it per-role at install time and clearing it after a successful init
+   * are the caller's responsibility (see extension-side wiring note in
+   * the Task 15 report — that lifecycle lives outside `packages/core`).
+   */
+  initProperties?: Uint8Array | null;
 }
 
 /**
@@ -138,4 +159,10 @@ export interface ZomeCallRequest {
 
   /** DNA manifest (from .happ bundle) */
   dnaManifest?: DnaManifestRuntime;
+
+  /** Whether this call is the DNA's `init` callback invocation (see `CallContext.isInitCallback`) */
+  isInitCallback?: boolean;
+
+  /** Opaque init properties for this role, supplied at install time (see `CallContext.initProperties`) */
+  initProperties?: Uint8Array | null;
 }

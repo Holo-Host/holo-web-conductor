@@ -627,6 +627,54 @@ describe("must_get_agent_activity", () => {
     // Network should NOT have been called
     expect(mockNetworkService.mustGetAgentActivitySync).not.toHaveBeenCalled();
   });
+
+  it("returns Vec<AgentActivity> (unwrapped) for non-self agent, discarding warrants", async () => {
+    // Rust's must_get_agent_activity host fn discards warrants and returns
+    // only `activity` for the Activity variant: `Activity {activity, warrants: _} => Ok(activity)`
+    const otherAgent = await fakeAgentPubKey();
+    const actionHash = await fakeActionHash();
+
+    const agentActivityItem = {
+      action: {
+        hashed: {
+          content: { type: "Create" },
+          hash: actionHash,
+        },
+        signature: new Uint8Array(64).fill(5),
+      },
+      cached_entry: null,
+    };
+
+    const mockNetworkService = {
+      mustGetAgentActivitySync: vi.fn().mockReturnValue({
+        Activity: {
+          activity: [agentActivityItem],
+          warrants: [{ some: "warrant" }],
+        },
+      }),
+    };
+    setNetworkService(mockNetworkService as any);
+
+    const input = {
+      author: otherAgent,
+      chain_filter: {
+        chain_top: actionHash,
+        filters: { Take: 50 },
+      },
+    };
+
+    const { ptr, len } = serializeToWasm(instance, input);
+    const resultI64 = mustGetAgentActivity(hostContext, ptr, len);
+    const resultPtr = Number(resultI64 >> 32n);
+    const resultLen = Number(resultI64 & 0xffffffffn);
+    const result = deserializeFromWasm(instance, resultPtr, resultLen);
+
+    // Result must be the bare Vec<AgentActivity>, not {activity, warrants}
+    expect(Array.isArray(result.Ok)).toBe(true);
+    expect(result.Ok).toHaveLength(1);
+    expect(result.Ok[0].cached_entry).toBeNull();
+    expect(result.Ok[0].action).toBeDefined();
+  });
 });
 
 describe("get_agent_activity", () => {
@@ -799,5 +847,44 @@ describe("get_agent_activity", () => {
     expect(() => getAgentActivity(hostContext, ptr, len)).toThrow(
       "Network request for agent activity failed"
     );
+  });
+
+  it("accepts a populated GetOptions (0.7 4th input field) without altering self-path behavior", async () => {
+    // GetOptions { strategy, remote_agent_count, timeout_ms, as_race } is part of the
+    // 0.7 GetAgentActivityInput but zero-arc can't honor its network-tuning knobs
+    // here: self is always local, others always require the network regardless
+    // of what get_options says. This just documents/verifies non-empty
+    // get_options doesn't break deserialization or change the local result.
+    const selfAgent = callContext.cellId[1];
+    const actionHash = await fakeActionHash();
+
+    mockQueryActions.mockReturnValue([
+      {
+        actionHash,
+        actionType: "Create",
+        actionSeq: 1,
+        author: selfAgent,
+        timestamp: 1000n,
+        prevActionHash: null,
+        signature: new Uint8Array(64).fill(1),
+        entryHash: await fakeEntryHash(),
+        entryType: { zome_id: 0, entry_index: 0 },
+      },
+    ]);
+
+    const input = {
+      agent_pubkey: selfAgent,
+      chain_query_filter: {},
+      activity_request: "Full",
+      get_options: { strategy: "Network", remote_agent_count: 3, timeout_ms: 5000, as_race: true },
+    };
+
+    const { ptr, len } = serializeToWasm(instance, input);
+    const resultI64 = getAgentActivity(hostContext, ptr, len);
+    const resultPtr = Number(resultI64 >> 32n);
+    const resultLen = Number(resultI64 & 0xffffffffn);
+    const result = deserializeFromWasm(instance, resultPtr, resultLen);
+
+    expect(result.Ok.valid_activity).toHaveLength(1);
   });
 });

@@ -82,7 +82,7 @@ export interface ZomeCallResult {
  */
 export async function callZome(request: ZomeCallRequest): Promise<ZomeCallResult> {
   const callStart = performance.now();
-  const { dnaWasm, cellId, zome, fn, payload, provenance, dnaManifest } = request;
+  const { dnaWasm, cellId, zome, fn, payload, provenance, dnaManifest, isInitCallback, initProperties } = request;
 
   log.debug(`Calling zome function: ${zome}::${fn}`);
 
@@ -170,6 +170,8 @@ export async function callZome(request: ZomeCallRequest): Promise<ZomeCallResult
       payload,
       provenance,
       dnaManifest,
+      isInitCallback,
+      initProperties,
     };
 
     // Create a mutable instance reference that will be updated after instantiation

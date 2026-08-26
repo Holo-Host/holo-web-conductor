@@ -69,10 +69,6 @@ export const disableCloneCell = createNotImplementedStub("disable_clone_cell");
 export const closeChain = createNotImplementedStub("close_chain");
 export const openChain = createNotImplementedStub("open_chain");
 
-// Agent blocking
-export const blockAgent = createNotImplementedStub("block_agent");
-export const unblockAgent = createNotImplementedStub("unblock_agent");
-
 // Scheduling
 export const schedule = createNotImplementedStub("schedule");
 export const sleep = createNotImplementedStub("sleep");

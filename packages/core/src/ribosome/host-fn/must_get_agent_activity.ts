@@ -4,7 +4,11 @@
  * Gets agent activity (chain actions) for a given agent. MUST succeed.
  *
  * Input: MustGetAgentActivityInput { author: AgentPubKey, chain_filter: ChainFilter }
- * Output: Vec<RegisterAgentActivity> (array of { action: SignedActionHashed, cached_entry: null })
+ * Output: Vec<AgentActivity> (array of { action: SignedActionHashed, cached_entry: null })
+ *   (0.7 rename of the 0.6 `RegisterAgentActivity` item struct — same shape,
+ *   see holochain_integrity_types::op::AgentActivity. Note this is unrelated
+ *   to the `ChainOp::RegisterAgentActivity` DHT-op variant name in
+ *   dht/validation-op.ts, which is Task 16's rename to make.)
  *
  * For self: reads from local source chain storage.
  * For other agents: queries the network via linker (zero-arc node pattern).
@@ -93,9 +97,13 @@ export const mustGetAgentActivity: HostFunctionImpl = (
   }
 
   // MustGetAgentActivityResponse is an enum:
-  // Activity { ... } | IncompleteChain | ChainTopNotFound | EmptyRange
+  // Activity { activity, warrants } | IncompleteChain | ChainTopNotFound | EmptyRange
+  //
+  // Rust's host fn discards `warrants` and returns only `activity` as
+  // Vec<AgentActivity> (see holochain crates/holochain/src/core/ribosome/
+  // host_fn/must_get_agent_activity.rs: `Activity {activity, warrants: _} => Ok(activity)`).
   if (typeof response === "object" && "Activity" in response) {
-    const activity = response.Activity;
+    const { activity } = response.Activity;
     return serializeResult(instance, activity);
   }
 
@@ -129,10 +137,11 @@ export const mustGetAgentActivity: HostFunctionImpl = (
 };
 
 /**
- * Build RegisterAgentActivity[] result from local storage actions.
+ * Build AgentActivity[] result from local storage actions.
  * Used only for the self-agent path (own chain data).
  *
- * Rust serde contract (holochain_integrity_types::op::RegisterAgentActivity):
+ * Rust serde contract (holochain_integrity_types::op::AgentActivity,
+ * renamed in 0.7 from RegisterAgentActivity — same shape):
  *   { action: SignedActionHashed, cached_entry: Option<Entry> }
  *   SignedActionHashed = { hashed: { content: Action, hash: ActionHash }, signature: Bytes }
  */

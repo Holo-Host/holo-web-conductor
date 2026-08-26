@@ -37,6 +37,7 @@ import { mustGetAction } from "./must_get_action";
 import { mustGetValidRecord } from "./must_get_valid_record";
 import { mustGetAgentActivity } from "./must_get_agent_activity";
 import { getAgentActivity } from "./get_agent_activity";
+import { getInitProperties } from "./get_init_properties";
 import { allocate } from "./allocate";
 import { deallocate } from "./deallocate";
 import { emit_signal } from "./emit_signal";
@@ -224,9 +225,11 @@ function initializeRegistry(): HostFunctionRegistry {
   registry.registerHostFunction("__hc__close_chain_1", stubs.closeChain);
   registry.registerHostFunction("__hc__open_chain_1", stubs.openChain);
 
-  // Agent blocking
-  registry.registerHostFunction("__hc__block_agent_1", stubs.blockAgent);
-  registry.registerHostFunction("__hc__unblock_agent_1", stubs.unblockAgent);
+  // Migration (0.7): init-time access to install-time RoleSettings.init_properties
+  registry.registerHostFunction(
+    "__hc__get_init_properties_1",
+    getInitProperties
+  );
 
   // Scheduling
   registry.registerHostFunction("__hc__schedule_1", stubs.schedule);
