@@ -4,10 +4,10 @@
 
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { PublishTracker } from "./publish-tracker";
-import { PublishStatus, ChainOpType } from "./dht-op-types";
-import type { ChainOp, StoreRecordOp } from "./dht-op-types";
-import type { Record, Signature, Action, DnaHash } from "@holochain/client";
-import { HoloHashType, hashFrom32AndType } from "@holochain/client";
+import { PublishStatus, ChainOpType, opEntryActionOnly } from "./dht-op-types";
+import type { CreateRecordOp } from "./dht-op-types";
+import type { Action, AgentPubKey, DnaHash, Signature } from "@holochain/client";
+import { ActionType, HoloHashType, hashFrom32AndType } from "@holochain/client";
 
 // Mock IndexedDB for testing
 import "fake-indexeddb/auto";
@@ -25,28 +25,43 @@ function mockDnaHash(seed: number = 0): DnaHash {
   return hashFrom32AndType(mockCore32(seed), HoloHashType.Dna) as DnaHash;
 }
 
+function mockAgentPubKey(seed: number = 0): AgentPubKey {
+  return hashFrom32AndType(mockCore32(seed), HoloHashType.Agent) as AgentPubKey;
+}
+
 function mockSignature(): Signature {
   return new Uint8Array(64);
 }
 
-// Helper to create a mock ChainOp
-function createMockStoreRecordOp(seed: number = 0): StoreRecordOp {
-  const action: Action = {
-    type: "Create",
-    author: hashFrom32AndType(mockCore32(seed), HoloHashType.Agent),
-    timestamp: BigInt(Date.now() * 1000),
-    action_seq: seed,
-    prev_action: null,
-    entry_type: { App: { entry_index: 0, zome_index: 0, visibility: "Public" } },
-    entry_hash: hashFrom32AndType(mockCore32(seed + 100), HoloHashType.Entry),
-    weight: { bucket_id: 0, units: 0, rate_bytes: 0 },
-  };
-
+/**
+ * Build a mock `{ header, data }` Action. `data`'s literal shape isn't
+ * assignable to client-js 0.21.0's `ActionData` (it omits `Create`/`Update` -
+ * a documented client-js gap, see `../types/holochain-types.ts`), so
+ * construction goes through the same `unknown` bounce used in `dht-op.test.ts`
+ * and `produce-ops.test.ts`.
+ */
+function mockCreateAction(seed: number = 0): Action {
   return {
-    type: ChainOpType.StoreRecord,
-    signature: mockSignature(),
-    action,
-    entry: { NA: null },
+    header: {
+      author: mockAgentPubKey(seed),
+      timestamp: Date.now() * 1000,
+      action_seq: seed,
+      prev_action: null,
+    },
+    data: {
+      type: ActionType.Create,
+      entry_type: { App: { entry_index: 0, zome_index: 0, visibility: "Public" } },
+      entry_hash: hashFrom32AndType(mockCore32(seed + 100), HoloHashType.Entry),
+    },
+  } as unknown as Action;
+}
+
+// Helper to create a mock ChainOp
+function createMockCreateRecordOp(seed: number = 0): CreateRecordOp {
+  return {
+    type: ChainOpType.CreateRecord,
+    signedAction: { data: mockCreateAction(seed), signature: mockSignature() },
+    opEntry: opEntryActionOnly(),
   };
 }
 
@@ -77,7 +92,7 @@ describe("PublishTracker", () => {
 
   describe("storing and retrieving", () => {
     it("should store and retrieve pending publish", async () => {
-      const op = createMockStoreRecordOp(1);
+      const op = createMockCreateRecordOp(1);
       const basis = hashFrom32AndType(mockCore32(10), HoloHashType.Action);
 
       // Create pending publish manually

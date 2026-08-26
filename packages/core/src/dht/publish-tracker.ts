@@ -8,8 +8,8 @@
 
 import type { DnaHash, Record as HolochainRecord } from "@holochain/client";
 import type { ChainOp, PendingPublish, OpBasis } from "./dht-op-types";
-import { PublishStatus, ChainOpType } from "./dht-op-types";
-import { produceOpsFromRecord, computeOpBasis, getOpAction } from "./produce-ops";
+import { PublishStatus, ChainOpType, opBasis } from "./dht-op-types";
+import { produceOpsFromRecord } from "./produce-ops";
 import { createLogger } from '@hwc/shared';
 
 const log = createLogger('Publish');
@@ -207,8 +207,8 @@ export class PublishTracker {
 
     for (const op of ops) {
       const id = this.generateId();
-      const action = getOpAction(op);
-      const basis = computeOpBasis(op.type, action, actionHash);
+      const action = op.signedAction.data;
+      const basis = opBasis(op.type, actionHash, action);
 
       const pending: PendingPublish = {
         id,
