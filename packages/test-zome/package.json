@@ -4,7 +4,7 @@
   "license": "CAL-1.0",
   "private": true,
   "scripts": {
-    "build": "RUSTFLAGS='--cfg getrandom_backend=\"custom\"' cargo build --release --target wasm32-unknown-unknown",
+    "build": "RUSTFLAGS='--cfg getrandom_backend=\"custom\" -C link-arg=--import-undefined' cargo build --release --target wasm32-unknown-unknown",
     "pack": "./pack.sh",
     "clean": "cargo clean && rm -rf bundle",
     "test": "echo 'No JavaScript tests for Rust WASM zome'"

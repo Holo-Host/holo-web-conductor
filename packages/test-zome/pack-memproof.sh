@@ -19,7 +19,7 @@ cd "$(dirname "$0")"
 # Ensure WASM is built
 if [ ! -f target/wasm32-unknown-unknown/release/test_zome.wasm ]; then
   echo "WASM not found. Building..."
-  RUSTFLAGS='--cfg getrandom_backend="custom"' cargo build --release --target wasm32-unknown-unknown
+  RUSTFLAGS='--cfg getrandom_backend="custom" -C link-arg=--import-undefined' cargo build --release --target wasm32-unknown-unknown
 fi
 
 # Create bundle directory
