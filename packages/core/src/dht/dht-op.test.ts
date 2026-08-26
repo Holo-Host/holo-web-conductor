@@ -1,39 +1,36 @@
 /**
- * Tests for DhtOp generation
+ * Tests for DhtOp types (Holochain 0.7)
+ *
+ * Covers `dht-op-types.ts` only: `ChainOpType`/`CHAIN_OP_TYPE_ORDER`,
+ * `OpEntry` builders, `actionToOpTypes`, `opCarriesEntry`, and `opBasis`.
+ *
+ * Op construction from a `Record` (`produceOpsFromRecord` etc.) lives in
+ * `produce-ops.ts` and is covered separately once that module is rewritten
+ * against this file's contract.
  */
 
 import { describe, it, expect } from "vitest";
 import {
+  ActionType,
   HoloHashType,
   hashFrom32AndType,
   type Action,
   type ActionHash,
   type AgentPubKey,
-  type Create,
-  type CreateLink,
-  type Delete,
-  type DeleteLink,
   type Entry,
   type EntryHash,
-  type Record,
-  type Signature,
-  type SignedActionHashed,
-  type Update,
 } from "@holochain/client";
 
 import {
   ChainOpType,
+  CHAIN_OP_TYPE_ORDER,
   actionToOpTypes,
-  isRecordEntryPresent,
-  recordEntryNA,
-  recordEntryPresent,
+  opBasis,
+  opCarriesEntry,
+  opEntryActionOnly,
+  opEntryHidden,
+  opEntryPresent,
 } from "./dht-op-types";
-
-import {
-  computeOpBasis,
-  produceOpsFromRecord,
-  produceOpLitesFromRecord,
-} from "./produce-ops";
 
 // ============================================================================
 // Test Helpers using @holochain/client hash utilities
@@ -50,126 +47,18 @@ function mockCore32(seed: number = 0): Uint8Array {
   return core;
 }
 
-/**
- * Create a mock EntryHash (39 bytes with proper prefix and location)
- */
 function mockEntryHash(seed: number = 0): EntryHash {
   return hashFrom32AndType(mockCore32(seed), HoloHashType.Entry) as EntryHash;
 }
 
-/**
- * Create a mock ActionHash (39 bytes with proper prefix and location)
- */
 function mockActionHash(seed: number = 0): ActionHash {
   return hashFrom32AndType(mockCore32(seed), HoloHashType.Action) as ActionHash;
 }
 
-/**
- * Create a mock AgentPubKey (39 bytes with proper prefix and location)
- */
 function mockAgentPubKey(seed: number = 0): AgentPubKey {
   return hashFrom32AndType(mockCore32(seed), HoloHashType.Agent) as AgentPubKey;
 }
 
-/**
- * Create a mock 64-byte signature
- */
-function mockSignature(): Signature {
-  const sig = new Uint8Array(64);
-  for (let i = 0; i < 64; i++) {
-    sig[i] = i % 256;
-  }
-  return sig;
-}
-
-/**
- * Create a mock Create action
- */
-function mockCreateAction(): Create {
-  return {
-    type: "Create",
-    author: mockAgentPubKey(1),
-    timestamp: Date.now() * 1000,
-    action_seq: 4,
-    prev_action: mockActionHash(2),
-    entry_type: { App: { entry_index: 0, zome_index: 0, visibility: "Public" } },
-    entry_hash: mockEntryHash(3),
-    weight: { bucket_id: 0, units: 1, rate_bytes: 100 },
-  };
-}
-
-/**
- * Create a mock Update action
- */
-function mockUpdateAction(): Update {
-  return {
-    type: "Update",
-    author: mockAgentPubKey(1),
-    timestamp: Date.now() * 1000,
-    action_seq: 5,
-    prev_action: mockActionHash(2),
-    original_action_address: mockActionHash(4),
-    original_entry_address: mockEntryHash(5),
-    entry_type: { App: { entry_index: 0, zome_index: 0, visibility: "Public" } },
-    entry_hash: mockEntryHash(6),
-    weight: { bucket_id: 0, units: 1, rate_bytes: 100 },
-  };
-}
-
-/**
- * Create a mock Delete action
- */
-function mockDeleteAction(): Delete {
-  return {
-    type: "Delete",
-    author: mockAgentPubKey(1),
-    timestamp: Date.now() * 1000,
-    action_seq: 6,
-    prev_action: mockActionHash(2),
-    deletes_address: mockActionHash(7),
-    deletes_entry_address: mockEntryHash(8),
-    weight: { bucket_id: 0, units: 1, rate_bytes: 100 },
-  };
-}
-
-/**
- * Create a mock CreateLink action
- */
-function mockCreateLinkAction(): CreateLink {
-  return {
-    type: "CreateLink",
-    author: mockAgentPubKey(1),
-    timestamp: Date.now() * 1000,
-    action_seq: 7,
-    prev_action: mockActionHash(2),
-    base_address: mockEntryHash(9),
-    target_address: mockEntryHash(10),
-    zome_index: 0,
-    link_type: 0,
-    tag: new Uint8Array([1, 2, 3]),
-    weight: { bucket_id: 0, units: 1, rate_bytes: 100 },
-  };
-}
-
-/**
- * Create a mock DeleteLink action
- */
-function mockDeleteLinkAction(): DeleteLink {
-  return {
-    type: "DeleteLink",
-    author: mockAgentPubKey(1),
-    timestamp: Date.now() * 1000,
-    action_seq: 8,
-    prev_action: mockActionHash(2),
-    base_address: mockEntryHash(11),
-    link_add_address: mockActionHash(12),
-    weight: { bucket_id: 0, units: 1, rate_bytes: 100 },
-  };
-}
-
-/**
- * Create a mock entry
- */
 function mockEntry(): Entry {
   return {
     App: new Uint8Array([1, 2, 3, 4, 5]),
@@ -177,195 +66,287 @@ function mockEntry(): Entry {
 }
 
 /**
- * Create a mock Record from an action
+ * Build a mock `{ header, data }` Action.
+ *
+ * `data`'s literal shape isn't assignable to client-js 0.21.0's `ActionData`
+ * (it omits `Create`/`Update` - a documented client-js gap, see
+ * `../types/holochain-types.ts`), so construction goes through the same
+ * `unknown` bounce used elsewhere in the codebase for test fixtures built
+ * from plain object literals (e.g. `recovery/store-recovered.test.ts`).
  */
-function mockRecord(action: Action, entry?: Entry): Record {
-  const actionHash = mockActionHash(100);
-  const signature = mockSignature();
-
+function mockAction(data: Record<string, unknown>, seq: number = 4): Action {
   return {
-    signed_action: {
-      hashed: {
-        hash: actionHash,
-        content: action,
-      },
-      signature,
-    } as SignedActionHashed,
-    entry: entry ? { Present: entry } : ("NA" as any),
-  };
+    header: {
+      author: mockAgentPubKey(1),
+      timestamp: Date.now() * 1000,
+      action_seq: seq,
+      prev_action: mockActionHash(2),
+    },
+    data,
+  } as unknown as Action;
 }
+
+function mockDnaAction(): Action {
+  return mockAction({ type: ActionType.Dna, dna_hash: mockActionHash(99) }, 0);
+}
+
+function mockCreateAction(): Action {
+  return mockAction({
+    type: ActionType.Create,
+    entry_type: { App: { entry_index: 0, zome_index: 0, visibility: "Public" } },
+    entry_hash: mockEntryHash(3),
+  });
+}
+
+function mockUpdateAction(): Action {
+  return mockAction(
+    {
+      type: ActionType.Update,
+      original_action_address: mockActionHash(4),
+      original_entry_address: mockEntryHash(5),
+      entry_type: { App: { entry_index: 0, zome_index: 0, visibility: "Public" } },
+      entry_hash: mockEntryHash(6),
+    },
+    5
+  );
+}
+
+function mockDeleteAction(): Action {
+  return mockAction(
+    {
+      type: ActionType.Delete,
+      deletes_address: mockActionHash(7),
+      deletes_entry_address: mockEntryHash(8),
+    },
+    6
+  );
+}
+
+function mockCreateLinkAction(): Action {
+  return mockAction(
+    {
+      type: ActionType.CreateLink,
+      base_address: mockEntryHash(9),
+      target_address: mockEntryHash(10),
+      zome_index: 0,
+      link_type: 0,
+      tag: new Uint8Array([1, 2, 3]),
+    },
+    7
+  );
+}
+
+function mockDeleteLinkAction(): Action {
+  return mockAction(
+    {
+      type: ActionType.DeleteLink,
+      base_address: mockEntryHash(11),
+      link_add_address: mockActionHash(12),
+    },
+    8
+  );
+}
+
+// ============================================================================
+// Tests: CHAIN_OP_TYPE_ORDER pinned numeric order
+// ============================================================================
+
+describe("CHAIN_OP_TYPE_ORDER", () => {
+  it("pins ChainOpType numeric order to holochain 0.7 (DeleteEntry=6, DeleteRecord=7)", () => {
+    expect(CHAIN_OP_TYPE_ORDER).toEqual({
+      [ChainOpType.CreateRecord]: 1,
+      [ChainOpType.CreateEntry]: 2,
+      [ChainOpType.AgentActivity]: 3,
+      [ChainOpType.UpdateEntry]: 4,
+      [ChainOpType.UpdateRecord]: 5,
+      [ChainOpType.DeleteEntry]: 6,
+      [ChainOpType.DeleteRecord]: 7,
+      [ChainOpType.CreateLink]: 8,
+      [ChainOpType.DeleteLink]: 9,
+    });
+  });
+});
 
 // ============================================================================
 // Tests: actionToOpTypes
 // ============================================================================
 
 describe("actionToOpTypes", () => {
-  it("returns correct ops for Create action", () => {
-    const action = mockCreateAction();
-    const opTypes = actionToOpTypes(action);
+  it("returns CreateRecord + AgentActivity for a genesis-style action (Dna)", () => {
+    const opTypes = actionToOpTypes(mockDnaAction());
 
-    expect(opTypes).toContain(ChainOpType.StoreRecord);
-    expect(opTypes).toContain(ChainOpType.RegisterAgentActivity);
-    expect(opTypes).toContain(ChainOpType.StoreEntry);
-    expect(opTypes).toHaveLength(3);
+    expect(opTypes).toEqual([ChainOpType.CreateRecord, ChainOpType.AgentActivity]);
+  });
+
+  it("returns correct ops for Create action", () => {
+    const opTypes = actionToOpTypes(mockCreateAction());
+
+    expect(opTypes).toEqual([
+      ChainOpType.CreateRecord,
+      ChainOpType.AgentActivity,
+      ChainOpType.CreateEntry,
+    ]);
   });
 
   it("returns correct ops for Update action", () => {
-    const action = mockUpdateAction();
-    const opTypes = actionToOpTypes(action);
+    const opTypes = actionToOpTypes(mockUpdateAction());
 
-    expect(opTypes).toContain(ChainOpType.StoreRecord);
-    expect(opTypes).toContain(ChainOpType.RegisterAgentActivity);
-    expect(opTypes).toContain(ChainOpType.StoreEntry);
-    expect(opTypes).toContain(ChainOpType.RegisterUpdatedContent);
-    expect(opTypes).toContain(ChainOpType.RegisterUpdatedRecord);
-    expect(opTypes).toHaveLength(5);
+    expect(opTypes).toEqual([
+      ChainOpType.CreateRecord,
+      ChainOpType.AgentActivity,
+      ChainOpType.CreateEntry,
+      ChainOpType.UpdateEntry,
+      ChainOpType.UpdateRecord,
+    ]);
   });
 
   it("returns correct ops for Delete action", () => {
-    const action = mockDeleteAction();
-    const opTypes = actionToOpTypes(action);
+    const opTypes = actionToOpTypes(mockDeleteAction());
 
-    expect(opTypes).toContain(ChainOpType.StoreRecord);
-    expect(opTypes).toContain(ChainOpType.RegisterAgentActivity);
-    expect(opTypes).toContain(ChainOpType.RegisterDeletedBy);
-    expect(opTypes).toContain(ChainOpType.RegisterDeletedEntryAction);
-    expect(opTypes).toHaveLength(4);
+    expect(opTypes).toEqual([
+      ChainOpType.CreateRecord,
+      ChainOpType.AgentActivity,
+      ChainOpType.DeleteRecord,
+      ChainOpType.DeleteEntry,
+    ]);
   });
 
   it("returns correct ops for CreateLink action", () => {
-    const action = mockCreateLinkAction();
-    const opTypes = actionToOpTypes(action);
+    const opTypes = actionToOpTypes(mockCreateLinkAction());
 
-    expect(opTypes).toContain(ChainOpType.StoreRecord);
-    expect(opTypes).toContain(ChainOpType.RegisterAgentActivity);
-    expect(opTypes).toContain(ChainOpType.RegisterAddLink);
-    expect(opTypes).toHaveLength(3);
+    expect(opTypes).toEqual([
+      ChainOpType.CreateRecord,
+      ChainOpType.AgentActivity,
+      ChainOpType.CreateLink,
+    ]);
   });
 
   it("returns correct ops for DeleteLink action", () => {
-    const action = mockDeleteLinkAction();
-    const opTypes = actionToOpTypes(action);
+    const opTypes = actionToOpTypes(mockDeleteLinkAction());
 
-    expect(opTypes).toContain(ChainOpType.StoreRecord);
-    expect(opTypes).toContain(ChainOpType.RegisterAgentActivity);
-    expect(opTypes).toContain(ChainOpType.RegisterRemoveLink);
-    expect(opTypes).toHaveLength(3);
+    expect(opTypes).toEqual([
+      ChainOpType.CreateRecord,
+      ChainOpType.AgentActivity,
+      ChainOpType.DeleteLink,
+    ]);
   });
 });
 
 // ============================================================================
-// Tests: computeOpBasis
+// Tests: opCarriesEntry
 // ============================================================================
 
-describe("computeOpBasis", () => {
-  it("returns action hash for StoreRecord", () => {
-    const action = mockCreateAction();
-    const actionHash = mockActionHash(100);
-
-    const basis = computeOpBasis(ChainOpType.StoreRecord, action, actionHash);
-
-    expect(basis).toBe(actionHash);
+describe("opCarriesEntry", () => {
+  it("is true for the four entry-bearing op types", () => {
+    expect(opCarriesEntry(ChainOpType.CreateRecord)).toBe(true);
+    expect(opCarriesEntry(ChainOpType.CreateEntry)).toBe(true);
+    expect(opCarriesEntry(ChainOpType.UpdateEntry)).toBe(true);
+    expect(opCarriesEntry(ChainOpType.UpdateRecord)).toBe(true);
   });
 
-  it("returns entry hash for StoreEntry (Create)", () => {
+  it("is false for the remaining op types", () => {
+    expect(opCarriesEntry(ChainOpType.AgentActivity)).toBe(false);
+    expect(opCarriesEntry(ChainOpType.DeleteEntry)).toBe(false);
+    expect(opCarriesEntry(ChainOpType.DeleteRecord)).toBe(false);
+    expect(opCarriesEntry(ChainOpType.CreateLink)).toBe(false);
+    expect(opCarriesEntry(ChainOpType.DeleteLink)).toBe(false);
+  });
+});
+
+// ============================================================================
+// Tests: opBasis
+// ============================================================================
+
+describe("opBasis", () => {
+  it("returns the action hash for CreateRecord", () => {
     const action = mockCreateAction();
     const actionHash = mockActionHash(100);
 
-    const basis = computeOpBasis(ChainOpType.StoreEntry, action, actionHash);
-
-    expect(basis).toBe(action.entry_hash);
+    expect(opBasis(ChainOpType.CreateRecord, actionHash, action)).toBe(actionHash);
   });
 
-  it("returns author for RegisterAgentActivity", () => {
+  it("returns the author for AgentActivity", () => {
     const action = mockCreateAction();
     const actionHash = mockActionHash(100);
 
-    const basis = computeOpBasis(
-      ChainOpType.RegisterAgentActivity,
-      action,
-      actionHash
+    expect(opBasis(ChainOpType.AgentActivity, actionHash, action)).toBe(
+      action.header.author
     );
-
-    expect(basis).toBe(action.author);
   });
 
-  it("returns original entry address for RegisterUpdatedContent", () => {
+  it("returns entry_hash for CreateEntry (Create)", () => {
+    const action = mockCreateAction();
+    const actionHash = mockActionHash(100);
+
+    expect(opBasis(ChainOpType.CreateEntry, actionHash, action)).toBe(
+      (action.data as unknown as { entry_hash: EntryHash }).entry_hash
+    );
+  });
+
+  it("returns entry_hash for CreateEntry (Update)", () => {
     const action = mockUpdateAction();
     const actionHash = mockActionHash(100);
 
-    const basis = computeOpBasis(
-      ChainOpType.RegisterUpdatedContent,
-      action,
-      actionHash
+    expect(opBasis(ChainOpType.CreateEntry, actionHash, action)).toBe(
+      (action.data as unknown as { entry_hash: EntryHash }).entry_hash
     );
-
-    expect(basis).toBe(action.original_entry_address);
   });
 
-  it("returns original action address for RegisterUpdatedRecord", () => {
+  it("returns original_entry_address for UpdateEntry", () => {
     const action = mockUpdateAction();
     const actionHash = mockActionHash(100);
 
-    const basis = computeOpBasis(
-      ChainOpType.RegisterUpdatedRecord,
-      action,
-      actionHash
+    expect(opBasis(ChainOpType.UpdateEntry, actionHash, action)).toBe(
+      (action.data as unknown as { original_entry_address: EntryHash })
+        .original_entry_address
     );
-
-    expect(basis).toBe(action.original_action_address);
   });
 
-  it("returns deletes_address for RegisterDeletedBy", () => {
+  it("returns original_action_address for UpdateRecord", () => {
+    const action = mockUpdateAction();
+    const actionHash = mockActionHash(100);
+
+    expect(opBasis(ChainOpType.UpdateRecord, actionHash, action)).toBe(
+      (action.data as unknown as { original_action_address: ActionHash })
+        .original_action_address
+    );
+  });
+
+  it("returns deletes_address for DeleteRecord", () => {
     const action = mockDeleteAction();
     const actionHash = mockActionHash(100);
 
-    const basis = computeOpBasis(
-      ChainOpType.RegisterDeletedBy,
-      action,
-      actionHash
+    expect(opBasis(ChainOpType.DeleteRecord, actionHash, action)).toBe(
+      (action.data as unknown as { deletes_address: ActionHash }).deletes_address
     );
-
-    expect(basis).toBe(action.deletes_address);
   });
 
-  it("returns deletes_entry_address for RegisterDeletedEntryAction", () => {
+  it("returns deletes_entry_address for DeleteEntry", () => {
     const action = mockDeleteAction();
     const actionHash = mockActionHash(100);
 
-    const basis = computeOpBasis(
-      ChainOpType.RegisterDeletedEntryAction,
-      action,
-      actionHash
+    expect(opBasis(ChainOpType.DeleteEntry, actionHash, action)).toBe(
+      (action.data as unknown as { deletes_entry_address: EntryHash })
+        .deletes_entry_address
     );
-
-    expect(basis).toBe(action.deletes_entry_address);
   });
 
-  it("returns base_address for RegisterAddLink", () => {
+  it("returns base_address for CreateLink", () => {
     const action = mockCreateLinkAction();
     const actionHash = mockActionHash(100);
 
-    const basis = computeOpBasis(
-      ChainOpType.RegisterAddLink,
-      action,
-      actionHash
+    expect(opBasis(ChainOpType.CreateLink, actionHash, action)).toBe(
+      (action.data as unknown as { base_address: EntryHash }).base_address
     );
-
-    expect(basis).toBe(action.base_address);
   });
 
-  it("returns base_address for RegisterRemoveLink", () => {
+  it("returns base_address for DeleteLink", () => {
     const action = mockDeleteLinkAction();
     const actionHash = mockActionHash(100);
 
-    const basis = computeOpBasis(
-      ChainOpType.RegisterRemoveLink,
-      action,
-      actionHash
+    expect(opBasis(ChainOpType.DeleteLink, actionHash, action)).toBe(
+      (action.data as unknown as { base_address: EntryHash }).base_address
     );
-
-    expect(basis).toBe(action.base_address);
   });
 
   it("throws for mismatched op type and action", () => {
@@ -373,181 +354,28 @@ describe("computeOpBasis", () => {
     const actionHash = mockActionHash(100);
 
     expect(() => {
-      computeOpBasis(ChainOpType.RegisterUpdatedContent, action, actionHash);
+      opBasis(ChainOpType.UpdateEntry, actionHash, action);
     }).toThrow();
   });
 });
 
 // ============================================================================
-// Tests: produceOpsFromRecord
+// Tests: OpEntry builders
 // ============================================================================
 
-describe("produceOpsFromRecord", () => {
-  it("produces 3 ops for Create action with entry", () => {
-    const action = mockCreateAction();
+describe("OpEntry builders", () => {
+  it("opEntryPresent creates the Present variant", () => {
     const entry = mockEntry();
-    const record = mockRecord(action, entry);
 
-    const ops = produceOpsFromRecord(record);
-
-    expect(ops).toHaveLength(3);
-    expect(ops.map((op) => op.type)).toContain(ChainOpType.StoreRecord);
-    expect(ops.map((op) => op.type)).toContain(ChainOpType.RegisterAgentActivity);
-    expect(ops.map((op) => op.type)).toContain(ChainOpType.StoreEntry);
+    expect(opEntryPresent(entry)).toEqual({ Present: entry });
   });
 
-  it("produces 2 ops for Create action without entry (private)", () => {
-    const action = mockCreateAction();
-    const record = mockRecord(action); // No entry
-
-    const ops = produceOpsFromRecord(record);
-
-    // StoreEntry is skipped when entry is not present (private)
-    expect(ops).toHaveLength(2);
-    expect(ops.map((op) => op.type)).toContain(ChainOpType.StoreRecord);
-    expect(ops.map((op) => op.type)).toContain(ChainOpType.RegisterAgentActivity);
-    expect(ops.map((op) => op.type)).not.toContain(ChainOpType.StoreEntry);
+  it("opEntryHidden creates the Hidden variant", () => {
+    expect(opEntryHidden()).toEqual({ Hidden: null });
   });
 
-  it("produces 5 ops for Update action with entry", () => {
-    const action = mockUpdateAction();
-    const entry = mockEntry();
-    const record = mockRecord(action, entry);
-
-    const ops = produceOpsFromRecord(record);
-
-    expect(ops).toHaveLength(5);
-    expect(ops.map((op) => op.type)).toContain(ChainOpType.StoreRecord);
-    expect(ops.map((op) => op.type)).toContain(ChainOpType.RegisterAgentActivity);
-    expect(ops.map((op) => op.type)).toContain(ChainOpType.StoreEntry);
-    expect(ops.map((op) => op.type)).toContain(ChainOpType.RegisterUpdatedContent);
-    expect(ops.map((op) => op.type)).toContain(ChainOpType.RegisterUpdatedRecord);
-  });
-
-  it("produces 4 ops for Delete action", () => {
-    const action = mockDeleteAction();
-    const record = mockRecord(action);
-
-    const ops = produceOpsFromRecord(record);
-
-    expect(ops).toHaveLength(4);
-    expect(ops.map((op) => op.type)).toContain(ChainOpType.StoreRecord);
-    expect(ops.map((op) => op.type)).toContain(ChainOpType.RegisterAgentActivity);
-    expect(ops.map((op) => op.type)).toContain(ChainOpType.RegisterDeletedBy);
-    expect(ops.map((op) => op.type)).toContain(ChainOpType.RegisterDeletedEntryAction);
-  });
-
-  it("produces 3 ops for CreateLink action", () => {
-    const action = mockCreateLinkAction();
-    const record = mockRecord(action);
-
-    const ops = produceOpsFromRecord(record);
-
-    expect(ops).toHaveLength(3);
-    expect(ops.map((op) => op.type)).toContain(ChainOpType.StoreRecord);
-    expect(ops.map((op) => op.type)).toContain(ChainOpType.RegisterAgentActivity);
-    expect(ops.map((op) => op.type)).toContain(ChainOpType.RegisterAddLink);
-  });
-
-  it("produces 3 ops for DeleteLink action", () => {
-    const action = mockDeleteLinkAction();
-    const record = mockRecord(action);
-
-    const ops = produceOpsFromRecord(record);
-
-    expect(ops).toHaveLength(3);
-    expect(ops.map((op) => op.type)).toContain(ChainOpType.StoreRecord);
-    expect(ops.map((op) => op.type)).toContain(ChainOpType.RegisterAgentActivity);
-    expect(ops.map((op) => op.type)).toContain(ChainOpType.RegisterRemoveLink);
-  });
-
-  it("includes correct signature in all ops", () => {
-    const action = mockCreateAction();
-    const entry = mockEntry();
-    const record = mockRecord(action, entry);
-
-    const ops = produceOpsFromRecord(record);
-
-    for (const op of ops) {
-      expect(op.signature).toBeDefined();
-      expect(op.signature.length).toBe(64);
-    }
-  });
-});
-
-// ============================================================================
-// Tests: produceOpLitesFromRecord
-// ============================================================================
-
-describe("produceOpLitesFromRecord", () => {
-  it("produces op lites with correct hashes for Create", () => {
-    const action = mockCreateAction();
-    const entry = mockEntry();
-    const record = mockRecord(action, entry);
-
-    const opLites = produceOpLitesFromRecord(record);
-
-    expect(opLites).toHaveLength(3);
-
-    // Check StoreRecord
-    const storeRecord = opLites.find(
-      (op) => op.type === ChainOpType.StoreRecord
-    );
-    expect(storeRecord).toBeDefined();
-    expect(storeRecord?.actionHash).toBeDefined();
-    expect(storeRecord?.basis).toBeDefined();
-
-    // Check StoreEntry
-    const storeEntry = opLites.find(
-      (op) => op.type === ChainOpType.StoreEntry
-    );
-    expect(storeEntry).toBeDefined();
-    if (storeEntry?.type === ChainOpType.StoreEntry) {
-      expect(storeEntry.entryHash).toBeDefined();
-    }
-  });
-
-  it("produces op lites with correct basis hashes", () => {
-    const action = mockCreateAction();
-    const entry = mockEntry();
-    const record = mockRecord(action, entry);
-
-    const opLites = produceOpLitesFromRecord(record);
-
-    // RegisterAgentActivity basis should be author
-    const agentActivity = opLites.find(
-      (op) => op.type === ChainOpType.RegisterAgentActivity
-    );
-    expect(agentActivity?.basis).toEqual(action.author);
-
-    // StoreEntry basis should be entry hash
-    const storeEntry = opLites.find(
-      (op) => op.type === ChainOpType.StoreEntry
-    );
-    expect(storeEntry?.basis).toEqual(action.entry_hash);
-  });
-});
-
-// ============================================================================
-// Tests: RecordEntry helpers
-// ============================================================================
-
-describe("RecordEntry helpers", () => {
-  it("recordEntryPresent creates Present variant", () => {
-    const entry = mockEntry();
-    const recordEntry = recordEntryPresent(entry);
-
-    expect(isRecordEntryPresent(recordEntry)).toBe(true);
-    if (isRecordEntryPresent(recordEntry)) {
-      expect(recordEntry.Present).toBe(entry);
-    }
-  });
-
-  it("recordEntryNA creates NA variant", () => {
-    const recordEntry = recordEntryNA();
-
-    expect(isRecordEntryPresent(recordEntry)).toBe(false);
-    expect(recordEntry).toBe("NA");
+  it("opEntryActionOnly creates the ActionOnly variant", () => {
+    expect(opEntryActionOnly()).toEqual({ ActionOnly: null });
   });
 });
 
