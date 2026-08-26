@@ -84,7 +84,7 @@ export async function initializeGenesis(
   const dnaSerializableAction = buildDnaAction({
     author: agentPubKey,
     timestamp: timestampMicros,
-    hash: dnaHash,
+    dna_hash: dnaHash,
   });
   const dnaActionHash = computeActionHashV2(dnaSerializableAction);
 
@@ -160,7 +160,6 @@ export async function initializeGenesis(
     // Agent entry uses "AgentPubKey" entry type (matches Rust EntryType::AgentPubKey)
     entry_type: "AgentPubKey",
     entry_hash: agentEntryHash,
-    weight: { bucket_id: 0, units: 0, rate_bytes: 0 },
   });
   const agentCreateActionHash = computeActionHashV2(agentCreateSerializableAction);
 

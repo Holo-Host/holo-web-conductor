@@ -122,8 +122,8 @@ describe("genesis", () => {
       const dnaRecord = result.pendingRecords[0];
       const clientAction = storedActionToClientAction(dnaRecord.action as StoredAction);
 
-      expect(clientAction.type).toBe(ActionType.Dna);
-      expect((clientAction as any).hash).toBeInstanceOf(Uint8Array);
+      expect(clientAction.data.type).toBe(ActionType.Dna);
+      expect((clientAction.data as any).dna_hash).toBeInstanceOf(Uint8Array);
     });
 
     it("should convert AgentValidationPkg action to client format", async () => {
@@ -133,8 +133,8 @@ describe("genesis", () => {
       const avpRecord = result.pendingRecords[1];
       const clientAction = storedActionToClientAction(avpRecord.action as StoredAction);
 
-      expect(clientAction.type).toBe(ActionType.AgentValidationPkg);
-      expect((clientAction as any).action_seq).toBe(1);
+      expect(clientAction.data.type).toBe(ActionType.AgentValidationPkg);
+      expect(clientAction.header.action_seq).toBe(1);
     });
 
     it("should convert InitZomesComplete action to client format", async () => {
@@ -144,8 +144,8 @@ describe("genesis", () => {
       const izcRecord = result.pendingRecords[3];
       const clientAction = storedActionToClientAction(izcRecord.action as StoredAction);
 
-      expect(clientAction.type).toBe(ActionType.InitZomesComplete);
-      expect((clientAction as any).action_seq).toBe(3);
+      expect(clientAction.data.type).toBe(ActionType.InitZomesComplete);
+      expect(clientAction.header.action_seq).toBe(3);
     });
 
     it("should build @holochain/client Records from genesis pendingRecords", async () => {
@@ -181,11 +181,11 @@ describe("genesis", () => {
         totalOps += ops.length;
       }
 
-      // Genesis records should produce:
-      // - Dna: StoreRecord + RegisterAgentActivity = 2
-      // - AgentValidationPkg: StoreRecord + RegisterAgentActivity = 2
-      // - Create (Agent): StoreRecord + RegisterAgentActivity + StoreEntry = 3
-      // - InitZomesComplete: StoreRecord + RegisterAgentActivity = 2
+      // Genesis records should produce (0.7 ChainOpType names):
+      // - Dna: CreateRecord + AgentActivity = 2
+      // - AgentValidationPkg: CreateRecord + AgentActivity = 2
+      // - Create (Agent): CreateRecord + AgentActivity + CreateEntry = 3
+      // - InitZomesComplete: CreateRecord + AgentActivity = 2
       // Total: 9 ops
       expect(totalOps).toBe(9);
     });
@@ -199,11 +199,11 @@ describe("genesis", () => {
       const createRecord = clientRecords[2];
       const ops = produceOpsFromRecord(createRecord);
 
-      // Should have StoreRecord, RegisterAgentActivity, and StoreEntry
+      // Should have CreateRecord, AgentActivity, and CreateEntry (0.7 ChainOpType names)
       const opTypes = ops.map(op => op.type);
-      expect(opTypes).toContain("StoreRecord");
-      expect(opTypes).toContain("RegisterAgentActivity");
-      expect(opTypes).toContain("StoreEntry");
+      expect(opTypes).toContain("CreateRecord");
+      expect(opTypes).toContain("AgentActivity");
+      expect(opTypes).toContain("CreateEntry");
     });
   });
 });

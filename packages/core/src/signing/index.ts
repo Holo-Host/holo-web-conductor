@@ -11,6 +11,7 @@ export {
   hasLairClient,
   clearLairClient,
   signAction,
+  actionSigner,
 } from "./signing-provider";
 
 // Re-export types

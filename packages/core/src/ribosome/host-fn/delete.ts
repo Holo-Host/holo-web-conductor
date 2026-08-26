@@ -56,7 +56,6 @@ export const deleteEntry: HostFunctionImpl = (context, inputPtr, inputLen) => {
     prev_action: prevActionHash!,
     deletes_address: input.deletes_action_hash,
     deletes_entry_address: deletesEntryHash,
-    weight: { bucket_id: 0, units: 0 },
   });
 
   // Serialize action for both hashing and signing (same bytes)

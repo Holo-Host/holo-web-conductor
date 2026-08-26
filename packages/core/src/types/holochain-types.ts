@@ -121,8 +121,33 @@ export type {
   Delete,
   CreateLink,
   DeleteLink,
+  OpenChain,
+  CloseChain,
 };
 export { ActionType };
+
+/**
+ * MigrationTarget - the wire-format target of a chain migration
+ * (`CloseChain.new_target` / `OpenChain.prev_target`).
+ *
+ * @holochain/client 0.21.0 types this as `DnaHash | AgentPubKey` (both plain
+ * `Uint8Array` aliases - see `node_modules/@holochain/client/lib/types.d.ts`),
+ * which loses the discriminant entirely. That's a client-js gap like the
+ * Create/Update omission from `ActionData` documented below: the real Rust
+ * type (`holochain_integrity_types::action::MigrationTarget`) derives
+ * `Serialize`/`Deserialize` with no `#[serde(...)]` override, so serde's
+ * default (externally tagged) enum representation applies, producing
+ * `{"Dna": <DnaHash>}` or `{"Agent": <AgentPubKey>}` on the wire. This
+ * redefines it correctly so callers can narrow on the tag.
+ */
+export type MigrationTarget = { Dna: DnaHash } | { Agent: AgentPubKey };
+
+/**
+ * Type guard for CloseChain action
+ */
+export function isCloseChainAction(action: Action): action is Action & { data: CloseChain } {
+  return action.data.type === ActionType.CloseChain;
+}
 
 // Re-export Entry types
 export type {
