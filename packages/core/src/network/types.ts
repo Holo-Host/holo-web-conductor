@@ -20,7 +20,6 @@ import type {
   Timestamp,
   LinkTag,
 } from '../types/holochain-types';
-import type { RateWeight } from '../types/holochain-serialization';
 
 // ============================================================================
 // Agent Activity types (matching Holochain wire protocol responses)
@@ -136,8 +135,6 @@ export interface NetworkLink {
   signature?: Signature;
   /** Action sequence number (from WireCreateLink; absent for locally-stored links) */
   action_seq?: number;
-  /** Rate weight (from WireCreateLink; absent for locally-stored links) */
-  weight?: RateWeight;
 }
 
 /**
