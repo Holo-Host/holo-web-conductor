@@ -3,23 +3,21 @@
  *
  * Converts between storage format (StoredAction, StoredEntry) and
  * @holochain/client format (Record, SignedActionHashed) for publishing.
+ *
+ * Holochain 0.7 splits `Action` into `{ header, data }` (see
+ * `../types/holochain-serialization.ts`, Task 9) and removed the
+ * rate-limiting `weight` field entirely. Rather than hand-assembling that
+ * shape here (and risking a field-order mistake that only shows up as a
+ * signature-verification failure downstream), this module builds actions via
+ * `../types/holochain-serialization.ts`'s `build*Action` functions, which are
+ * already the single source of truth for correct field order.
  */
 
 import {
-  ActionType,
   HoloHashType,
   hashFrom32AndType,
   type Action,
-  type ActionHash,
   type AgentPubKey,
-  type Create,
-  type Update,
-  type Delete,
-  type CreateLink,
-  type DeleteLink,
-  type Dna,
-  type AgentValidationPkg,
-  type InitZomesComplete,
   type Entry,
   type Record,
   type SignedActionHashed,
@@ -28,9 +26,23 @@ import {
   type RecordEntry,
 } from "@holochain/client";
 
+import {
+  buildAgentValidationPkgAction,
+  buildAppEntryType,
+  buildCreateAction,
+  buildCreateLinkAction,
+  buildDeleteAction,
+  buildDeleteLinkAction,
+  buildDnaAction,
+  buildInitZomesCompleteAction,
+  buildUpdateAction,
+  type EntryType,
+} from "../types/holochain-serialization";
+
 import type {
   StoredAction,
   StoredEntry,
+  AppEntryType,
   CreateAction,
   UpdateAction,
   DeleteAction,
@@ -51,159 +63,137 @@ function ensureAgentPubKey(raw: Uint8Array): AgentPubKey {
 }
 
 /**
- * Convert a stored action to @holochain/client Action format
+ * Convert storage's `AppEntryType | null` (no `visibility` field - the
+ * storage layer doesn't currently track entry visibility) to the wire
+ * `EntryType`. Always `"Public"`, matching the previous (0.6-era)
+ * behavior; the storage layer would need a visibility field before this
+ * could report `"Private"`.
+ */
+function entryTypeFromStored(entryType: AppEntryType | null): EntryType {
+  if (!entryType) return "AgentPubKey";
+  return buildAppEntryType({
+    entry_index: entryType.entry_index,
+    zome_index: entryType.zome_id,
+  });
+}
+
+/**
+ * Convert a stored action to @holochain/client Action format.
  *
  * This handles the transformation from storage format (actionType: "Create")
- * to wire format (type: "Create" with proper structure).
+ * to wire format (`{ header, data: { type: "Create", ... } }`).
  */
 export function storedActionToClientAction(stored: StoredAction): Action {
   // @holochain/client expects timestamp as number, our storage uses bigint
-  const timestamp = typeof stored.timestamp === 'bigint'
-    ? Number(stored.timestamp)
-    : stored.timestamp;
+  const timestamp =
+    typeof stored.timestamp === "bigint" ? Number(stored.timestamp) : stored.timestamp;
 
   // Ensure author is 39-byte AgentPubKey (storage may have 32-byte raw keys)
   const author = ensureAgentPubKey(stored.author);
 
-  // prev_action is non-null for all action types we handle here
-  // (Dna action doesn't have prev_action and isn't handled by this function)
-  const baseFields = {
-    author,
-    timestamp,
-    action_seq: stored.actionSeq,
-    prev_action: stored.prevActionHash!,  // Assert non-null for these action types
-  };
-
   switch (stored.actionType) {
     case "Create": {
-      const createStored = stored as CreateAction;
-      // Use type assertion because @holochain/client types don't include "AgentPubKey" as valid EntryType
-      const create = {
-        type: ActionType.Create,
-        ...baseFields,
-        entry_type: createStored.entryType
-          ? {
-              App: {
-                entry_index: createStored.entryType.entry_index,
-                zome_index: createStored.entryType.zome_id,
-                visibility: "Public" as const,
-              },
-            }
-          : ("AgentPubKey" as const),
-        entry_hash: createStored.entryHash,
-        // Create uses EntryRateWeight (3 fields: bucket_id, units, rate_bytes)
-        weight: { bucket_id: 0, units: 0, rate_bytes: 0 },
-      } as unknown as Create;
-      return create;
+      const s = stored as CreateAction;
+      return buildCreateAction({
+        author,
+        timestamp,
+        action_seq: s.actionSeq,
+        prev_action: s.prevActionHash!,
+        entry_type: entryTypeFromStored(s.entryType),
+        entry_hash: s.entryHash,
+      }) as unknown as Action;
     }
 
     case "Update": {
-      const updateStored = stored as UpdateAction;
-      // Use type assertion because @holochain/client types don't include "AgentPubKey" as valid EntryType
-      const update = {
-        type: ActionType.Update,
-        ...baseFields,
-        entry_type: updateStored.entryType
-          ? {
-              App: {
-                entry_index: updateStored.entryType.entry_index,
-                zome_index: updateStored.entryType.zome_id,
-                visibility: "Public" as const,
-              },
-            }
-          : ("AgentPubKey" as const),
-        entry_hash: updateStored.entryHash,
-        original_action_address: updateStored.originalActionHash,
-        original_entry_address: updateStored.originalEntryHash,
-        // Update uses EntryRateWeight (3 fields: bucket_id, units, rate_bytes)
-        weight: { bucket_id: 0, units: 0, rate_bytes: 0 },
-      } as unknown as Update;
-      return update;
+      const s = stored as UpdateAction;
+      return buildUpdateAction({
+        author,
+        timestamp,
+        action_seq: s.actionSeq,
+        prev_action: s.prevActionHash!,
+        original_action_address: s.originalActionHash,
+        original_entry_address: s.originalEntryHash,
+        entry_type: entryTypeFromStored(s.entryType),
+        entry_hash: s.entryHash,
+      }) as unknown as Action;
     }
 
     case "Delete": {
-      const deleteStored = stored as DeleteAction;
-      // Use type assertion because @holochain/client Delete type doesn't include weight
-      // but Holochain wire format requires it
-      const del = {
-        type: ActionType.Delete,
-        ...baseFields,
-        deletes_address: deleteStored.deletesActionHash,
-        deletes_entry_address: deleteStored.deletesEntryHash,
-        // Delete uses RateWeight (2 fields: bucket_id, units)
-        weight: { bucket_id: 0, units: 0 },
-      } as unknown as Delete;
-      return del;
+      const s = stored as DeleteAction;
+      return buildDeleteAction({
+        author,
+        timestamp,
+        action_seq: s.actionSeq,
+        prev_action: s.prevActionHash!,
+        deletes_address: s.deletesActionHash,
+        deletes_entry_address: s.deletesEntryHash,
+      }) as unknown as Action;
     }
 
     case "CreateLink": {
-      const linkStored = stored as CreateLinkAction;
-      const createLink: CreateLink = {
-        type: ActionType.CreateLink,
-        ...baseFields,
-        base_address: linkStored.baseAddress,
-        target_address: linkStored.targetAddress,
-        zome_index: linkStored.zomeIndex,
-        link_type: linkStored.linkType,
-        tag: linkStored.tag,
-        weight: { bucket_id: 0, units: 0 },
-      };
-      return createLink;
+      const s = stored as CreateLinkAction;
+      return buildCreateLinkAction({
+        author,
+        timestamp,
+        action_seq: s.actionSeq,
+        prev_action: s.prevActionHash!,
+        base_address: s.baseAddress,
+        target_address: s.targetAddress,
+        zome_index: s.zomeIndex,
+        link_type: s.linkType,
+        tag: s.tag,
+      }) as unknown as Action;
     }
 
     case "DeleteLink": {
-      const deleteLinkStored = stored as DeleteLinkAction;
-      const deleteLink: DeleteLink = {
-        type: ActionType.DeleteLink,
-        ...baseFields,
-        base_address: deleteLinkStored.baseAddress,
-        link_add_address: deleteLinkStored.linkAddAddress,
-      };
-      return deleteLink;
+      const s = stored as DeleteLinkAction;
+      return buildDeleteLinkAction({
+        author,
+        timestamp,
+        action_seq: s.actionSeq,
+        prev_action: s.prevActionHash!,
+        base_address: s.baseAddress,
+        link_add_address: s.linkAddAddress,
+      }) as unknown as Action;
     }
 
     // Genesis action types
     case "Dna": {
-      const dnaStored = stored as DnaAction;
-      // Dna action doesn't have action_seq or prev_action
-      const dna: Dna = {
-        type: ActionType.Dna,
-        author: ensureAgentPubKey(dnaStored.author),
+      const s = stored as DnaAction;
+      return buildDnaAction({
+        author: ensureAgentPubKey(s.author),
         timestamp,
-        hash: dnaStored.dnaHash,
-      };
-      return dna;
+        dna_hash: s.dnaHash,
+      }) as unknown as Action;
     }
 
     case "AgentValidationPkg": {
-      const avpStored = stored as AgentValidationPkgAction;
-      const avp: AgentValidationPkg = {
-        type: ActionType.AgentValidationPkg,
+      const s = stored as AgentValidationPkgAction;
+      return buildAgentValidationPkgAction({
         author,
         timestamp,
-        action_seq: avpStored.actionSeq,
-        prev_action: avpStored.prevActionHash!,
-        membrane_proof: avpStored.membraneProof ?? null,
-      };
-      return avp;
+        action_seq: s.actionSeq,
+        prev_action: s.prevActionHash!,
+        membrane_proof: s.membraneProof,
+      }) as unknown as Action;
     }
 
     case "InitZomesComplete": {
-      const izcStored = stored as InitZomesCompleteAction;
-      const izc: InitZomesComplete = {
-        type: ActionType.InitZomesComplete,
+      const s = stored as InitZomesCompleteAction;
+      return buildInitZomesCompleteAction({
         author,
         timestamp,
-        action_seq: izcStored.actionSeq,
-        prev_action: izcStored.prevActionHash!,
-      };
-      return izc;
+        action_seq: s.actionSeq,
+        prev_action: s.prevActionHash!,
+      }) as unknown as Action;
     }
 
     default: {
       // TypeScript exhaustiveness check - should never reach here
       const _exhaustiveCheck: never = stored;
-      throw new Error(`Unsupported action type for conversion: ${(_exhaustiveCheck as StoredAction).actionType}`);
+      throw new Error(
+        `Unsupported action type for conversion: ${(_exhaustiveCheck as StoredAction).actionType}`
+      );
     }
   }
 }
@@ -213,28 +203,35 @@ export function storedActionToClientAction(stored: StoredAction): Action {
  *
  * Entries are stored as raw msgpack bytes; convert to Entry union type.
  *
- * Rust Entry enum uses internal tagging (#[serde(tag = "entry_type", content = "entry")]):
- * - Agent(AgentPubKey) -> { "entry_type": "Agent", "entry": <agent_pubkey> }
- * - App(AppEntryBytes) -> { "entry_type": "App", "entry": <bytes> }
+ * Rust Entry struct: `{ entry_type: EntryType, entry: ... }` (a plain
+ * two-field struct, not a tagged enum):
+ * - Agent -> { "entry_type": "Agent", "entry": <agent_pubkey> }
+ * - App -> { "entry_type": "App", "entry": <bytes> }
  */
 export function storedEntryToClientEntry(stored: StoredEntry): Entry {
   // StoredEntry has entryType that tells us what kind of entry
   if (stored.entryType === "Agent") {
-    // Agent entry - internally tagged format
+    // Agent entry
     return { entry_type: "Agent", entry: stored.entryContent } as Entry;
   }
 
-  // App entries - internally tagged format
+  // App entries
   return { entry_type: "App", entry: stored.entryContent } as Entry;
 }
 
 /**
- * Convert a stored entry to RecordEntry format for DhtOps
+ * Convert a stored entry to RecordEntry format for building a Record.
+ *
+ * `undefined` (no stored entry) maps to `NotApplicable` - the storage layer
+ * doesn't currently distinguish "no entry" from "private, not disclosed"
+ * (there's no visibility field on `StoredAction`/`StoredEntry`), and
+ * `produceOpsFromRecord` treats every non-`Present` `RecordEntry` state
+ * identically (see `produce-ops.ts`), so the specific choice among
+ * `Hidden`/`NotApplicable`/`NotStored` doesn't affect op production.
  */
 export function storedEntryToRecordEntry(stored: StoredEntry | undefined): RecordEntry {
   if (!stored) {
-    // Rust RecordEntry::NA - unit variant serializes as string "NA" in msgpack
-    return "NA" as unknown as RecordEntry;
+    return { NotApplicable: undefined } as unknown as RecordEntry;
   }
 
   const entry = storedEntryToClientEntry(stored);
@@ -253,7 +250,7 @@ export function buildRecord(
   const action = storedActionToClientAction(storedAction);
 
   const actionHashed: ActionHashed = {
-    hash: storedAction.actionHash as ActionHash,
+    hash: storedAction.actionHash,
     content: action,
   };
 
@@ -297,7 +294,7 @@ export function buildSignedActionHashedArray(
     const clientAction = storedActionToClientAction(action);
     return {
       hashed: {
-        hash: action.actionHash as ActionHash,
+        hash: action.actionHash,
         content: clientAction,
       },
       signature: action.signature as Signature,

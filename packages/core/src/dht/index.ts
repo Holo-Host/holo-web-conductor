@@ -43,13 +43,7 @@ export {
 } from "./dht-op-types";
 
 // Op production functions
-export {
-  produceOpsFromRecord,
-  produceOpLitesFromRecord,
-  computeOpBasis,
-  getOpAction,
-  getOpSignature,
-} from "./produce-ops";
+export { produceOpsFromRecord } from "./produce-ops";
 
 // Publish tracking
 export { PublishTracker, type PublishAttemptResult } from "./publish-tracker";
@@ -71,12 +65,7 @@ export {
 } from "./record-converter";
 
 // Op serialization for linker
-export {
-  convertOpToRustFormat,
-  stripTypeField,
-  convertToExternallyTagged,
-  serializeOpForLinker,
-} from "./op-serialization";
+export { serializeOpForLinker } from "./op-serialization";
 
 // Validation types
 export {

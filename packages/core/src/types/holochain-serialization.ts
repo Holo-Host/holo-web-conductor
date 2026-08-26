@@ -252,8 +252,12 @@ export function serializeAction(action: SerializableAction): Uint8Array {
 /**
  * Order an ActionHeader's fields for serialization.
  * JavaScript preserves insertion order for string keys.
+ *
+ * Exported so other modules that need to embed a canonically-ordered action
+ * inside a larger structure (e.g. `dht/op-serialization.ts`'s `SignedAction`
+ * wire form) can reuse it instead of reimplementing the field order.
  */
-function orderedHeader(header: ActionHeaderContent): Record<string, unknown> {
+export function orderedHeader(header: ActionHeaderContent): Record<string, unknown> {
   return {
     author: header.author,
     timestamp: header.timestamp,
@@ -266,8 +270,10 @@ function orderedHeader(header: ActionHeaderContent): Record<string, unknown> {
 /**
  * Order an ActionData variant's fields for serialization.
  * JavaScript preserves insertion order for string keys.
+ *
+ * Exported for reuse by `dht/op-serialization.ts` - see {@link orderedHeader}.
  */
-function orderedData(data: SerializableAction["data"]): Record<string, unknown> {
+export function orderedData(data: SerializableAction["data"]): Record<string, unknown> {
   switch (data.type) {
     case "Dna":
       return {
