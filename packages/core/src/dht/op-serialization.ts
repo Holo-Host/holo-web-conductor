@@ -66,8 +66,14 @@ import {
  * (Task 9): `@holochain/client` 0.21.0's `ActionData` union omits
  * `Create`/`Update`, so `SerializableAction["data"]` (which does cover them)
  * can't be reached without bouncing through `unknown`.
+ *
+ * Exported for reuse by `../hash/index.ts` (Task 13): the same ordered
+ * `Action` encoding is the hashing input for both `ActionHash` and the
+ * `ChainOpUniqueForm` a `DhtOpHash` is derived from - see Rust's
+ * `ChainOpUniqueForm` (`holochain_types::op`), whose variants all borrow the
+ * flat `&Action` unchanged.
  */
-function orderAction(action: Action): Record<string, unknown> {
+export function orderAction(action: Action): Record<string, unknown> {
   return {
     header: orderedHeader({
       author: action.header.author,

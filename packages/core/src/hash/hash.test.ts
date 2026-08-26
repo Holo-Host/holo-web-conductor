@@ -6,6 +6,7 @@
  */
 
 import { describe, it, expect } from 'vitest';
+import { ActionType, ChainOpType, type Action } from '@holochain/client';
 
 import {
   blake2b256,
@@ -13,6 +14,8 @@ import {
   computeAgentEntryHash,
   computeActionHashV2,
   computeWasmHash,
+  hashAction,
+  hashOp,
   hashFrom32AndType,
   dhtLocationFrom32,
   HASH_TYPE_PREFIX,
@@ -20,6 +23,7 @@ import {
 } from './index';
 
 import { buildCreateAction } from '../types/holochain-serialization';
+import { HASH_FIXTURES_FOR_TASK_13 } from '../../test/serialization-fixtures.test';
 
 describe('blake2b256', () => {
   it('produces 32 bytes output', () => {
@@ -293,6 +297,113 @@ describe('computeWasmHash', () => {
     const wasm1 = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01]);
     const wasm2 = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x02]);
     expect(computeWasmHash(wasm1)).not.toEqual(computeWasmHash(wasm2));
+  });
+});
+
+// ============================================================================
+// 0.7 Fixture-Anchored Hashing (Task 13)
+// ============================================================================
+//
+// `hashAction`/`hashOp` hash the flat 0.7 `Action` shape (`{ header, data }`,
+// `@holochain/client`'s `Action` type) directly - unlike `computeActionHashV2`
+// above, which takes the pre-0.7 `SerializableAction` shape built by
+// `buildCreateAction` et al. Verified byte-exact against Rust's
+// `ActionHash::with_data_sync(&action)` / `ChainOpUniqueForm::op_hash(op_type,
+// &action)` (`holochain_types::op`, tag `holochain-0.7.0-rc.5`) via
+// `HASH_FIXTURES_FOR_TASK_13`, exported by `../../test/serialization-fixtures.test.ts`
+// alongside the byte-exact `ChainOp` wire fixtures Tasks 11-12 verify.
+//
+// The fixture action is reproduced locally (seeds documented in that file:
+// 0x11 author, 0x22 prev_action, 0x33 entry_hash, action_seq=5,
+// timestamp=1704067200000000) rather than imported, since that file only
+// exports `HASH_FIXTURES_FOR_TASK_13` - its action builders are private.
+
+function bytesToBase64(bytes: Uint8Array): string {
+  let binary = '';
+  for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
+  return btoa(binary);
+}
+
+/** 32-byte hash core filled with `seed`, matching the Rust generator. */
+function makeFixtureHash32(seed: number): Uint8Array {
+  return new Uint8Array(32).fill(seed);
+}
+
+function makeFixtureAgentPubKey(seed: number) {
+  return hashFrom32AndType(makeFixtureHash32(seed), HoloHashType.Agent);
+}
+
+function makeFixtureActionHash(seed: number) {
+  return hashFrom32AndType(makeFixtureHash32(seed), HoloHashType.Action);
+}
+
+function makeFixtureEntryHash(seed: number) {
+  return hashFrom32AndType(makeFixtureHash32(seed), HoloHashType.Entry);
+}
+
+/** 2024-01-01 00:00:00 UTC in microseconds - matches the Rust generator. */
+const FIXTURE_TIMESTAMP = 1704067200000000;
+
+/**
+ * The `Create` fixture action underlying `createActionHash`,
+ * `createRecordDhtOpHash`, and `agentActivityDhtOpHash` in
+ * `HASH_FIXTURES_FOR_TASK_13` - structurally identical to
+ * `makeCreateAction()` in `../../test/serialization-fixtures.test.ts`.
+ */
+function makeCreateFixtureAction(): Action {
+  return {
+    header: {
+      author: makeFixtureAgentPubKey(0x11),
+      timestamp: FIXTURE_TIMESTAMP,
+      action_seq: 5,
+      prev_action: makeFixtureActionHash(0x22),
+    },
+    data: {
+      type: ActionType.Create,
+      entry_type: { App: { entry_index: 0, zome_index: 0, visibility: 'Public' } },
+      entry_hash: makeFixtureEntryHash(0x33),
+    },
+  } as unknown as Action;
+}
+
+describe('hashAction (0.7 flat Action, fixture-anchored)', () => {
+  it('action hash matches Rust for the 0.7 Create fixture', () => {
+    const action = makeCreateFixtureAction();
+    const hash = hashAction(action);
+    expect(bytesToBase64(hash)).toBe(HASH_FIXTURES_FOR_TASK_13.createActionHash);
+  });
+
+  it('produces a 39-byte ActionHash with the correct prefix', () => {
+    const hash = hashAction(makeCreateFixtureAction());
+    expect(hash.length).toBe(39);
+    expect(hash.slice(0, 3)).toEqual(HASH_TYPE_PREFIX[HoloHashType.Action]);
+  });
+});
+
+describe('hashOp (0.7 ChainOpUniqueForm, fixture-anchored)', () => {
+  it('CreateRecord op hash matches Rust for the 0.7 Create fixture', () => {
+    const action = makeCreateFixtureAction();
+    const hash = hashOp(ChainOpType.CreateRecord, action);
+    expect(bytesToBase64(hash)).toBe(HASH_FIXTURES_FOR_TASK_13.createRecordDhtOpHash);
+  });
+
+  it('AgentActivity op hash matches Rust for the 0.7 Create fixture', () => {
+    const action = makeCreateFixtureAction();
+    const hash = hashOp(ChainOpType.AgentActivity, action);
+    expect(bytesToBase64(hash)).toBe(HASH_FIXTURES_FOR_TASK_13.agentActivityDhtOpHash);
+  });
+
+  it('CreateRecord and AgentActivity op hashes differ for the same action', () => {
+    const action = makeCreateFixtureAction();
+    const createRecordHash = hashOp(ChainOpType.CreateRecord, action);
+    const agentActivityHash = hashOp(ChainOpType.AgentActivity, action);
+    expect(createRecordHash).not.toEqual(agentActivityHash);
+  });
+
+  it('produces a 39-byte DhtOpHash with the correct prefix', () => {
+    const hash = hashOp(ChainOpType.CreateRecord, makeCreateFixtureAction());
+    expect(hash.length).toBe(39);
+    expect(hash.slice(0, 3)).toEqual(HASH_TYPE_PREFIX[HoloHashType.DhtOp]);
   });
 });
 

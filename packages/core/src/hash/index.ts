@@ -18,15 +18,19 @@ import {
   HASH_TYPE_PREFIX,
   HoloHashType,
   ActionType,
+  ChainOpType,
+  type Action,
   type EntryHash,
   type ActionHash,
   type DnaHash,
+  type DhtOpHash,
 } from '@holochain/client';
 import { serializeAction, type SerializableAction } from '../types/holochain-serialization';
+import { orderAction } from '../dht/op-serialization';
 
 // Re-export library functions and types
-export { hashFrom32AndType, dhtLocationFrom32, HASH_TYPE_PREFIX, HoloHashType, ActionType };
-export type { EntryHash, ActionHash, DnaHash };
+export { hashFrom32AndType, dhtLocationFrom32, HASH_TYPE_PREFIX, HoloHashType, ActionType, ChainOpType };
+export type { EntryHash, ActionHash, DnaHash, DhtOpHash, Action };
 
 // Re-export serialization types for convenience
 export { serializeAction, type SerializableAction };
@@ -125,6 +129,57 @@ export function computeActionHashV2(action: SerializableAction): ActionHash {
   // Hash the serialized action
   const hash32 = blake2b256(serialized);
   return hashFrom32AndType(hash32, HoloHashType.Action) as ActionHash;
+}
+
+/**
+ * Compute ActionHash from a 0.7 flat `Action` (the `@holochain/client`
+ * type, `{ header, data }`).
+ *
+ * Matches Rust's `ActionHash::with_data_sync(&action)`: the hashing input is
+ * `holochain_serialized_bytes::encode(&action)` over the flat `Action`
+ * struct - the same field ordering `serializeAction`/`computeActionHashV2`
+ * apply to the pre-0.7 `SerializableAction` shape, reused here via
+ * `orderAction` (`../dht/op-serialization.ts`, Task 9/11's ordering
+ * primitive) so any upstream `Action` object serializes byte-identically to
+ * Rust's derive-generated order regardless of its own JS property insertion
+ * order.
+ *
+ * @param action - A 0.7 `Action` (client-js shape)
+ * @returns 39-byte ActionHash
+ */
+export function hashAction(action: Action): ActionHash {
+  const serialized = new Uint8Array(encode(orderAction(action)));
+  const hash32 = blake2b256(serialized);
+  return hashFrom32AndType(hash32, HoloHashType.Action) as ActionHash;
+}
+
+/**
+ * Compute the content-derived DhtOpHash for a `ChainOp` of `opType` carrying
+ * `action`, without needing a full `ChainOp` in hand.
+ *
+ * Matches Rust's `ChainOpUniqueForm::op_hash(op_type, action)`
+ * (`holochain_types::op`, tag `holochain-0.7.0-rc.5`): `ChainOpUniqueForm` is
+ * an externally-tagged 9-variant enum, every variant borrowing the flat
+ * `&Action` unchanged (entry and signature are deliberately excluded - the
+ * signature is redundant with the action, and the entry is already addressed
+ * by the action's `entry_hash`). Encoded, this becomes a single-key map
+ * `{ <opType>: <ordered Action> }` - `ChainOpType`'s enum values already
+ * match the Rust variant names exactly (see `dht-op-types.ts`), so `opType`
+ * is used directly as the map key.
+ *
+ * The enum discriminant is what makes one action yield distinct op hashes
+ * per op type (e.g. a `Create` action's `CreateRecord` and `AgentActivity`
+ * ops hash differently despite sharing the same underlying action).
+ *
+ * @param opType - The `ChainOpType` discriminant (op variant)
+ * @param action - The action carried by the op (borrowed, not re-signed)
+ * @returns 39-byte DhtOpHash
+ */
+export function hashOp(opType: ChainOpType, action: Action): DhtOpHash {
+  const uniqueForm = { [opType]: orderAction(action) };
+  const serialized = new Uint8Array(encode(uniqueForm));
+  const hash32 = blake2b256(serialized);
+  return hashFrom32AndType(hash32, HoloHashType.DhtOp) as DhtOpHash;
 }
 
 // ============================================================================
