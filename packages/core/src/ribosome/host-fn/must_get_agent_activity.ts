@@ -35,17 +35,38 @@
  *   uniformly, not context-dependent, since it runs before the cascade
  *   even reaches a local-vs-network branch)
  *
- * KNOWN GAP (documented per Task 16's brief): no production `NetworkService`
- * implementation currently exists that can populate the finer 0.7 response
- * variants from a real linker response - the prior `SyncXHRNetworkService`
- * was deleted (see `git log -- packages/core/src/network/sync-xhr-service.ts`)
- * and nothing has replaced it; `getNetworkService()` returns `null` in
- * production today. The switch below is therefore forward-compatible
- * plumbing, verified against mocks in `must_get.test.ts`, not something a
- * live network response currently exercises. Where the network genuinely
- * can't distinguish these cases yet, this file does not fabricate a variant
- * the network can't produce; it lets the existing null/failure handling
- * apply.
+ * KNOWN GAP (documented per Task 16's brief): `@hwc/core` ships no default
+ * `NetworkService` implementation of its own - the prior
+ * `SyncXHRNetworkService` was deleted (see `git log --
+ * packages/core/src/network/sync-xhr-service.ts`). The production path is
+ * `packages/extension/src/offscreen/ribosome-worker.ts`'s
+ * `ProxyNetworkService`, registered via `setNetworkService()`; it proxies
+ * `mustGetAgentActivitySync` to the linker's `/dht/:dna/must_get_agent_activity`
+ * REST endpoint, which relays whatever `MustGetAgentActivityResponse` the
+ * remote peer's conductor returns (see h2hc-linker's `routes/dht.rs` /
+ * `dht_query.rs`), so a real response can in principle carry any of the six
+ * variants below. The switch is exercised end-to-end against mocks in
+ * `must_get.test.ts`, not against every variant from a live linker response.
+ * See the `limit_conditions` divergence noted next for the specific way
+ * today's remote response doesn't yet match what was actually requested.
+ *
+ * REMOTE `limit_conditions` DIVERGENCE (tracked as a follow-up - see
+ * STEPS/31_COMPLETION.md "Tracked follow-ups"): the decision table above
+ * reads as full self/network parity, but only the SELF path
+ * (`applyLimitConditions` below) actually applies `chain_filter
+ * .limit_conditions` (`Take`/`UntilHash`/`UntilTimestamp`) with 0.7
+ * semantics. The network path below sends the linker only `agent`,
+ * `chain_top`, and `include_cached_entries` (see
+ * `ProxyNetworkService.mustGetAgentActivitySync` in
+ * `packages/extension/src/offscreen/ribosome-worker.ts`) - it does not
+ * thread `limit_conditions` over the wire at all. The linker's handler
+ * hardcodes `limit_conditions: LimitConditions::ToGenesis` on every request
+ * regardless of what was asked for (see h2hc-linker's `routes/dht.rs`), so a
+ * remote `must_get_agent_activity` call with a non-`ToGenesis` filter
+ * (`Take(n)`, `UntilHash`, or `UntilTimestamp`) gets back the other agent's
+ * `ToGenesis` chain unfiltered, not the requested slice. This file does not
+ * implement client-side post-filtering to paper over that gap; it is left
+ * for the linker/REST threading follow-up.
  *
  * The SELF path is different: HWC always holds an agent's own complete
  * chain locally, so `limit_conditions` can be evaluated deterministically

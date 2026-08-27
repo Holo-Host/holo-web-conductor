@@ -377,6 +377,13 @@ export abstract class BaseExecutor implements ZomeExecutor {
  * with Uint8Array fields. Used by both Firefox executor and Chrome offscreen.
  */
 export function transportedRecordToRecord(transported: any): HolochainRecord {
+  // Outbound (ribosome-worker.ts's pendingRecordsForTransport conversion)
+  // emits all four RecordEntry variants as object-keyed transport form:
+  // { Present: {...} } | { NA: null } | { Hidden: null } | { NotStored: null }.
+  // Every variant must be handled here - leaving `entry` as `undefined` for
+  // an unhandled variant (Hidden/NotStored previously fell through) makes
+  // `produceOpsFromRecord()` throw, since it does an `in` check on
+  // `record.entry` without an `undefined` guard.
   let entry: any = undefined;
   if (transported.entry) {
     if (transported.entry.Present) {
@@ -388,6 +395,10 @@ export function transportedRecordToRecord(transported: any): HolochainRecord {
       };
     } else if (transported.entry.NA !== undefined) {
       entry = { NA: undefined };
+    } else if (transported.entry.Hidden !== undefined) {
+      entry = { Hidden: undefined };
+    } else if (transported.entry.NotStored !== undefined) {
+      entry = { NotStored: undefined };
     }
   }
 

@@ -94,11 +94,13 @@ export interface RegisterAgentActivity {
  * that interprets them, ported from
  * `holochain/crates/holochain/src/core/ribosome/host_fn/must_get_agent_activity.rs`.
  *
- * NOTE: no production `NetworkService` implementation currently exists that
- * can populate this from a real linker response (the prior
- * `SyncXHRNetworkService` was removed - see `must_get_agent_activity.ts`'s
- * doc comment for details) - this type is exercised today only via mocks in
- * tests, ready for whatever replaces it.
+ * NOTE: `@hwc/core` itself ships no default `NetworkService` implementation
+ * (the prior `SyncXHRNetworkService` was removed - see
+ * `must_get_agent_activity.ts`'s doc comment for details); the production
+ * path is `packages/extension/src/offscreen/ribosome-worker.ts`'s
+ * `ProxyNetworkService`, which the extension registers via
+ * `setNetworkService()`. See `must_get_agent_activity.ts` for the current
+ * gap in how much of this type that production path actually populates.
  */
 export type MustGetAgentActivityResponse =
   | { Activity: { activity: RegisterAgentActivity[]; warrants: any[] } }

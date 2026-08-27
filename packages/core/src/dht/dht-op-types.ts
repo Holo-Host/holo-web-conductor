@@ -162,7 +162,7 @@ export interface AgentActivityOp {
   signedAction: SignedAction;
 }
 
-/** Registers that an entry was updated (sent to the new entry's address). */
+/** Registers that an entry was updated (sent to the original entry's address). */
 export interface UpdateEntryOp {
   type: ChainOpType.UpdateEntry;
   signedAction: SignedAction;

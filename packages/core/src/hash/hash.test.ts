@@ -212,7 +212,6 @@ describe('computeActionHashV2', () => {
       prev_action: makeTestActionHash(),
       entry_type: { App: { zome_index: 0, entry_index: 0, visibility: 'Public' } },
       entry_hash: makeTestEntryHash(),
-      weight: { bucket_id: 0, units: 0, rate_bytes: 0 },
     });
 
     const hash = computeActionHashV2(action);
@@ -229,7 +228,6 @@ describe('computeActionHashV2', () => {
       prev_action: makeTestActionHash(),
       entry_type: { App: { zome_index: 0, entry_index: 0, visibility: 'Public' } },
       entry_hash: makeTestEntryHash(),
-      weight: { bucket_id: 0, units: 0, rate_bytes: 0 },
     });
 
     const hash1 = computeActionHashV2(action);
@@ -245,7 +243,6 @@ describe('computeActionHashV2', () => {
       prev_action: makeTestActionHash(),
       entry_type: { App: { zome_index: 0, entry_index: 0, visibility: 'Public' } },
       entry_hash: makeTestEntryHash(),
-      weight: { bucket_id: 0, units: 0, rate_bytes: 0 },
     });
     const action2 = buildCreateAction({
       author: makeTestAgentPubKey(),
@@ -254,7 +251,6 @@ describe('computeActionHashV2', () => {
       prev_action: makeTestActionHash(),
       entry_type: { App: { zome_index: 0, entry_index: 0, visibility: 'Public' } },
       entry_hash: makeTestEntryHash(),
-      weight: { bucket_id: 0, units: 0, rate_bytes: 0 },
     });
 
     expect(computeActionHashV2(action1)).not.toEqual(computeActionHashV2(action2));
@@ -268,7 +264,6 @@ describe('computeActionHashV2', () => {
       prev_action: makeTestActionHash(),
       entry_type: { App: { zome_index: 0, entry_index: 0, visibility: 'Public' } },
       entry_hash: makeTestEntryHash(),
-      weight: { bucket_id: 0, units: 0, rate_bytes: 0 },
     });
     const action2 = buildCreateAction({
       author: makeTestAgentPubKey(),
@@ -277,7 +272,6 @@ describe('computeActionHashV2', () => {
       prev_action: makeTestActionHash(),
       entry_type: { App: { zome_index: 0, entry_index: 0, visibility: 'Public' } },
       entry_hash: makeTestEntryHash(),
-      weight: { bucket_id: 0, units: 0, rate_bytes: 0 },
     });
 
     expect(computeActionHashV2(action1)).not.toEqual(computeActionHashV2(action2));
