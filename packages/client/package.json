@@ -1,6 +1,6 @@
 {
   "name": "@holo-host/web-conductor-client",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Holochain AppClient for the Holo Web Conductor browser extension - drop-in replacement for @holochain/client",
   "type": "module",
   "main": "./dist/index.js",

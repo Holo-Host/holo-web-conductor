@@ -1,6 +1,6 @@
 {
   "name": "@hwc/extension",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "Holo Web Conductor browser extension - Holochain conductor in the browser",
   "license": "CAL-1.0",
