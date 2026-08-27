@@ -6,7 +6,10 @@
  */
 
 import { describe, it, expect } from 'vitest';
-import { ActionType, ChainOpType, type Action } from '@holochain/client';
+import { readFile } from 'fs/promises';
+import { resolve } from 'path';
+import { ActionType, ChainOpType, encodeHashToBase64, type Action } from '@holochain/client';
+import { encode as msgpackEncode } from '@msgpack/msgpack';
 
 import {
   blake2b256,
@@ -14,16 +17,20 @@ import {
   computeAgentEntryHash,
   computeActionHashV2,
   computeWasmHash,
+  computeDnaHash,
   hashAction,
   hashOp,
   hashFrom32AndType,
   dhtLocationFrom32,
   HASH_TYPE_PREFIX,
   HoloHashType,
+  type IntegrityZomeForHash,
 } from './index';
 
 import { buildCreateAction } from '../types/holochain-serialization';
 import { HASH_FIXTURES_FOR_TASK_13 } from '../../test/serialization-fixtures.test';
+import { unpackDnaBundle, unpackHappBundle } from '../bundle/unpacker';
+import type { DnaBundle } from '../types/bundle-types';
 
 describe('blake2b256', () => {
   it('produces 32 bytes output', () => {
@@ -297,6 +304,86 @@ describe('computeWasmHash', () => {
     const wasm1 = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01]);
     const wasm2 = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x02]);
     expect(computeWasmHash(wasm1)).not.toEqual(computeWasmHash(wasm2));
+  });
+});
+
+// ============================================================================
+// computeDnaHash (0.7 tagged ZomeDef, hc-CLI fixture-anchored) (Task 19c)
+// ============================================================================
+//
+// Ground truth for both expected hashes below was produced by the real 0.7
+// `hc` CLI (`holochain-0.7.0-rc.5`-era `hc dna hash <path>`), run from the
+// repo root via `nix develop -c hc dna hash <path>`:
+//
+//   nix develop -c hc dna hash packages/test-zome/bundle/test-dna.dna
+//     -> uhC0kwMEhLce5d1vs9c2wT36rQzEW9sMtLvbc_uxWtTZliE8nom6X
+//
+//   (ziptest.dna extracted from fixtures/ziptest.happ's `resources['ziptest.dna']`)
+//   nix develop -c hc dna hash <extracted ziptest.dna>
+//     -> uhC0kuNzEKWLP3k_uX1auW4cINa1hst7sBQtF2Z9_BbdQz2R6pPTd
+//
+// `computeDnaHash` is exercised the same way `HappContextManager` calls it in
+// production (`packages/extension/src/lib/happ-context-manager.ts`,
+// `computeDnaHashFromBundle`): unpack the DNA bundle, hash each integrity
+// zome's WASM, msgpack-encode `properties`, and pass modifiers + integrity
+// zomes to `computeDnaHash`. Coordinator zomes are deliberately excluded.
+
+/** Build the `IntegrityZomeForHash[]` + modifiers computeDnaHash expects, from an unpacked DnaBundle. */
+function buildDnaHashInputs(dnaBundle: DnaBundle) {
+  const integrityZomes: IntegrityZomeForHash[] = dnaBundle.manifest.integrity.zomes.map(zomeManifest => {
+    const wasmBytes = dnaBundle.resources.get(zomeManifest.path);
+    if (!wasmBytes) throw new Error(`Missing WASM for integrity zome: ${zomeManifest.name}`);
+    return {
+      name: zomeManifest.name,
+      wasmHash: computeWasmHash(wasmBytes),
+      dependencies: zomeManifest.dependencies?.map(d => d.name) || [],
+    };
+  });
+
+  const properties = dnaBundle.manifest.integrity.properties;
+  const propertiesBytes = new Uint8Array(
+    msgpackEncode(properties === undefined || properties === null ? null : properties)
+  );
+
+  const modifiers = {
+    network_seed: dnaBundle.manifest.integrity.network_seed || '',
+    properties: propertiesBytes,
+  };
+
+  return { modifiers, integrityZomes };
+}
+
+describe('computeDnaHash (0.7 tagged ZomeDef, hc-CLI fixture-anchored)', () => {
+  it('matches `hc dna hash` for the single-zome test-dna.dna fixture', async () => {
+    const dnaPath = resolve(__dirname, '../../../test-zome/bundle/test-dna.dna');
+    const dnaBytes = await readFile(dnaPath);
+    const dnaBundle = unpackDnaBundle(new Uint8Array(dnaBytes));
+
+    const { modifiers, integrityZomes } = buildDnaHashInputs(dnaBundle);
+    const dnaHash = computeDnaHash(modifiers, integrityZomes);
+
+    expect(encodeHashToBase64(dnaHash)).toBe('uhC0kwMEhLce5d1vs9c2wT36rQzEW9sMtLvbc_uxWtTZliE8nom6X');
+  });
+
+  it('matches `hc dna hash` for the multi-zome ziptest.happ DNA fixture', async () => {
+    const happPath = resolve(__dirname, '../../../../fixtures/ziptest.happ');
+    const happBytes = await readFile(happPath);
+    const happBundle = unpackHappBundle(new Uint8Array(happBytes));
+
+    const role = happBundle.manifest.roles[0];
+    const dnaPath = role.dna.path;
+    if (!dnaPath) throw new Error('No DNA path in role');
+    const dnaBytes = happBundle.resources.get(dnaPath);
+    if (!dnaBytes) throw new Error(`Missing DNA at ${dnaPath}`);
+
+    const dnaBundle = unpackDnaBundle(dnaBytes);
+    // Sanity check this fixture actually exercises the multi-integrity-zome path.
+    expect(dnaBundle.manifest.integrity.zomes.length).toBeGreaterThan(1);
+
+    const { modifiers, integrityZomes } = buildDnaHashInputs(dnaBundle);
+    const dnaHash = computeDnaHash(modifiers, integrityZomes);
+
+    expect(encodeHashToBase64(dnaHash)).toBe('uhC0kuNzEKWLP3k_uX1auW4cINa1hst7sBQtF2Z9_BbdQz2R6pPTd');
   });
 });
 

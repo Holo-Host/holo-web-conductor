@@ -233,12 +233,27 @@ export interface DnaModifiersForHash {
  * Holochain computes DNA hashes by:
  * 1. Creating a DnaDefHash structure containing only:
  *    - modifiers: { network_seed, properties }
- *    - integrity_zomes: [(name, { wasm_hash, dependencies }), ...]
+ *    - integrity_zomes: [(name, { Wasm: { wasm_hash, dependencies } }), ...]
  * 2. Serializing with msgpack
  * 3. Hashing with Blake2b-256
  * 4. Wrapping as HoloHash with Dna type
  *
  * NOTE: Coordinator zomes are NOT included in the DNA hash.
+ *
+ * 0.7 shape (verified against `holochain_zome_types::dna_def::DnaDefHash` /
+ * `zome::{IntegrityZomeDef, ZomeDef, WasmZomeDef}`, tag `holochain-0.7.0-rc.5`):
+ * `ZomeDef` dropped `#[serde(untagged)]` - it is now a plain (externally
+ * tagged) enum with variants `Wasm(WasmZomeDef)` / `Inline(InlineZomeDef)`,
+ * so a WASM zome serializes as the single-key map `{ "Wasm": { wasm_hash,
+ * dependencies } }` rather than the bare `{ wasm_hash, dependencies }` used
+ * pre-0.7. `IntegrityZomeDef` is a one-field tuple struct wrapping `ZomeDef`
+ * with no additional derive, so serde treats it as a newtype struct and
+ * serializes it transparently as the inner `ZomeDef` - it contributes no
+ * extra wrapping of its own. `WasmZomeDef`'s fields (`wasm_hash`,
+ * `dependencies`) and `DnaModifiers`'s fields (`network_seed`, `properties`)
+ * are unchanged from 0.6. See `hash.test.ts`'s
+ * `computeDnaHash (0.7 tagged ZomeDef, hc-CLI fixture-anchored)` suite for
+ * the byte-exact fixture verification against the real `hc dna hash` CLI.
  *
  * @param modifiers - DNA modifiers (network_seed, properties)
  * @param integrityZomes - Integrity zome definitions
@@ -248,14 +263,17 @@ export function computeDnaHash(
   modifiers: DnaModifiersForHash,
   integrityZomes: IntegrityZomeForHash[]
 ): DnaHash {
-  // Build the DnaDefHash structure
-  // In Rust, IntegrityZomeDef wraps ZomeDef::Wasm(WasmZome { wasm_hash, dependencies })
-  // When serialized, ZomeDef::Wasm uses #[serde(untagged)] so it becomes just WasmZome
+  // Build the DnaDefHash structure.
+  // In Rust (0.7), IntegrityZomeDef newtype-wraps ZomeDef::Wasm(WasmZomeDef
+  // { wasm_hash, dependencies }). ZomeDef is now a plain externally-tagged
+  // enum (no #[serde(untagged)]), so it serializes as { Wasm: WasmZomeDef }.
   const integrityZomesForHash = integrityZomes.map(zome => [
     zome.name,
     {
-      wasm_hash: zome.wasmHash,
-      dependencies: zome.dependencies,
+      Wasm: {
+        wasm_hash: zome.wasmHash,
+        dependencies: zome.dependencies,
+      },
     }
   ]);
 
