@@ -1203,6 +1203,16 @@ describe("must_get_agent_activity", () => {
     expect(returnedHashes).toContainEqual(hashes[1]);
     expect(returnedHashes).toContainEqual(hashes[2]);
     expect(returnedHashes).not.toContainEqual(hashes[0]);
+
+    // Positional pin: the wire's descending (chain-head-first) order must be
+    // restored after the ascending-order filtering pass, so the first
+    // returned element is the newest action in the taken window (hashes[2],
+    // action_seq 2, also the chain_top) and the last is the oldest of that
+    // window (hashes[1], action_seq 1). This guards the final `.reverse()`
+    // in `filterRemoteAgentActivity` - the `toContainEqual`/length
+    // assertions above pass even with that `.reverse()` removed.
+    expect(returnedHashes[0]).toEqual(hashes[2]);
+    expect(returnedHashes[1]).toEqual(hashes[1]);
   });
 
   it("UntilHash found on the remote path narrows to the named action, matching the self path", async () => {
