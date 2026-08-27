@@ -1104,8 +1104,11 @@ class ProxyNetworkService implements NetworkService {
    * Parse entry from linker response
    */
   private parseEntry(data: unknown): NetworkEntry {
+    // Accept both spellings inbound (linker/network payloads may use either),
+    // but normalize outbound to Rust's actual variant name "NA" (not the
+    // client-js-quirk name "NotApplicable" - see record-converter.ts).
     if (!data || data === 'NA' || data === 'NotApplicable') {
-      return 'NotApplicable';
+      return 'NA';
     }
     if (data === 'Hidden') return 'Hidden';
     if (data === 'NotStored') return 'NotStored';
@@ -1509,9 +1512,11 @@ async function handleCallZome(payload: any): Promise<any> {
       // Convert Entry for transport - Entry is internally tagged: { entry_type: "App", entry: bytes }
       let entryForTransport: any = undefined;
       const recordEntry = record.entry;
-      // recordEntry can be an object ({ Present: ... }, { NotApplicable: null }) or
-      // a string ("NA", "Hidden", "NotStored") from msgpack deserialization.
-      // The `in` operator only works on objects, so check typeof first.
+      // recordEntry can be an object ({ Present: ... }) or a bare string
+      // ("NA", "Hidden", "NotStored") - buildRecords() (record-converter.ts)
+      // emits the wire-correct bare string for "no entry" (Rust's
+      // RecordEntry::NA, not the client-js-quirk "NotApplicable"). The `in`
+      // operator only works on objects, so check typeof first.
       if (recordEntry && typeof recordEntry === 'object' && 'Present' in recordEntry) {
         const presentEntry = recordEntry.Present;
         // Narrow entry content: App entries have Uint8Array, Agent entries have AgentPubKey (also Uint8Array)
@@ -1524,8 +1529,10 @@ async function handleCallZome(payload: any): Promise<any> {
             entry: entryBytes,
           }
         };
-      } else if (recordEntry && typeof recordEntry === 'object' && 'NotApplicable' in recordEntry) {
-        entryForTransport = { NotApplicable: null };
+      } else if (typeof recordEntry === 'string') {
+        entryForTransport = { [recordEntry]: null };
+      } else if (recordEntry && typeof recordEntry === 'object' && 'NA' in recordEntry) {
+        entryForTransport = { NA: null };
       }
 
       return {
@@ -1836,6 +1843,9 @@ self.onmessage = async (event: MessageEvent) => {
         const genesisRecordsForTransport = clientRecords.map((record: any) => {
           let entryForTransport: any = undefined;
           const recordEntry = record.entry;
+          // recordEntry can be an object ({ Present: ... }) or a bare string
+          // ("NA", "Hidden", "NotStored") - buildRecords() emits the
+          // wire-correct bare string for "no entry" (Rust's RecordEntry::NA).
           if (recordEntry && typeof recordEntry === 'object' && 'Present' in recordEntry) {
             const presentEntry = recordEntry.Present;
             entryForTransport = {
@@ -1844,8 +1854,10 @@ self.onmessage = async (event: MessageEvent) => {
                 entry: Array.from(presentEntry.entry),
               }
             };
-          } else if (recordEntry && typeof recordEntry === 'object' && 'NotApplicable' in recordEntry) {
-            entryForTransport = { NotApplicable: null };
+          } else if (typeof recordEntry === 'string') {
+            entryForTransport = { [recordEntry]: null };
+          } else if (recordEntry && typeof recordEntry === 'object' && 'NA' in recordEntry) {
+            entryForTransport = { NA: null };
           }
           return {
             signed_action: {

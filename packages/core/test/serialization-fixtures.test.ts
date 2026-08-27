@@ -248,8 +248,10 @@ function makeTestEntry(): Entry {
 // ============================================================================
 
 /**
- * Build a Record in the exact format that buildRecord() produces.
- * This is what gets passed to produceOpsFromRecord().
+ * Build a Record in the object-keyed `RecordEntry` form `produceOpsFromRecord()`
+ * expects (see its `opEntryFromRecordEntry`/`extractEntryFromRecord`) - the
+ * extension's internal transport shape, not `buildRecord()`'s (record-converter.ts)
+ * actual Rust-wire-form output (which uses a bare string for the no-entry case).
  */
 function buildTestRecord(action: Action, entry?: Entry): HolochainRecord {
   const actionHashed: ActionHashed = {
@@ -262,9 +264,12 @@ function buildTestRecord(action: Action, entry?: Entry): HolochainRecord {
     signature: makeSignature(),
   };
 
+  // No entry -> Rust's RecordEntry::NA (client-js's RecordEntry type wrongly
+  // calls this variant "NotApplicable"; cast through unknown, matching the
+  // convention in packages/core/src/dht/record-converter.ts).
   const recordEntry: RecordEntry = entry
     ? { Present: entry }
-    : { NotApplicable: undefined as void };
+    : ({ NA: undefined } as unknown as RecordEntry);
 
   return {
     signed_action: signedActionHashed,

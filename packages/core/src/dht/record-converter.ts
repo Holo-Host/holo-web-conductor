@@ -222,27 +222,44 @@ export function storedEntryToClientEntry(stored: StoredEntry): Entry {
 /**
  * Convert a stored entry to RecordEntry format for building a Record.
  *
- * `undefined` (no stored entry) maps to `NotApplicable`, which
- * `produce-ops.ts`'s `opEntryFromRecordEntry` (a faithful port of Rust's
- * `record_entry_to_op_entry`) maps to `OpEntry::ActionOnly` - correct for
- * actions with no associated entry at all (`Dna`, `Delete`, `CreateLink`,
- * etc.).
+ * `undefined` (no stored entry) maps to Rust's `RecordEntry::NA` variant,
+ * which `produce-ops.ts`'s `opEntryFromRecordEntry` (a faithful port of
+ * Rust's `record_entry_to_op_entry`) maps to `OpEntry::ActionOnly` - correct
+ * for actions with no associated entry at all (`Dna`, `Delete`,
+ * `CreateLink`, etc.).
+ *
+ * Wire form: `RecordEntry` (`holochain_integrity_types::record`, no
+ * `#[serde]` attributes) has variants `Present(Entry)`, `Hidden`, `NA`,
+ * `NotStored` - there is no `NotApplicable` variant in Rust. `Present` is a
+ * newtype variant, externally tagged as `{ Present: entry }`; `Hidden`/`NA`/
+ * `NotStored` are unit variants, which serde's default externally-tagged
+ * representation serializes as a bare string (`"NA"`), not a `{ NA: null }`
+ * map - confirmed against real Rust-generated msgpack fixtures for the
+ * sibling `EntryVisibility` enum (same no-attribute derive style) in
+ * `test/serialization-fixtures.test.ts`, and already the convention used by
+ * `ribosome/host-fn/get.ts` and `must_get_valid_record.ts` for reading
+ * `RecordEntry` off the wire. `@holochain/client` 0.21.0's own `RecordEntry`
+ * TS type has both quirks - it spells the variant `NotApplicable` instead of
+ * `NA`, and it declares even the unit variants as `{ Variant: void }` maps -
+ * so the wire-correct string can't be assigned without a cast (matching this
+ * codebase's established cast-with-comment pattern for other client-js
+ * gaps, e.g. `op-serialization.ts`'s `opEntryToWireForm`).
  *
  * Known gap: for a `Create`/`Update` action whose entry is private and not
  * disclosed, Rust would report `RecordEntry::Hidden` (-> `OpEntry::Hidden`)
- * rather than `NotApplicable` (-> `OpEntry::ActionOnly`) - but the storage
- * layer doesn't currently track entry visibility (no field on
+ * rather than `NA` (-> `OpEntry::ActionOnly`) - but the storage layer
+ * doesn't currently track entry visibility (no field on
  * `StoredAction`/`StoredEntry`), so this function can't distinguish "no
- * entry exists" from "entry exists but is private" and always reports
- * `NotApplicable` when no `StoredEntry` is passed. This only diverges from
- * Rust for a private, undisclosed entry on a `Create`/`Update` action - a
- * case that doesn't arise from today's storage layer (entries are always
- * treated as `"Public"`, see `entryTypeFromStored` above), so it's not
- * exercised in practice yet.
+ * entry exists" from "entry exists but is private" and always reports `NA`
+ * when no `StoredEntry` is passed. This only diverges from Rust for a
+ * private, undisclosed entry on a `Create`/`Update` action - a case that
+ * doesn't arise from today's storage layer (entries are always treated as
+ * `"Public"`, see `entryTypeFromStored` above), so it's not exercised in
+ * practice yet.
  */
 export function storedEntryToRecordEntry(stored: StoredEntry | undefined): RecordEntry {
   if (!stored) {
-    return { NotApplicable: undefined } as unknown as RecordEntry;
+    return "NA" as unknown as RecordEntry;
   }
 
   const entry = storedEntryToClientEntry(stored);

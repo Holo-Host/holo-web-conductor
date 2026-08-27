@@ -44,7 +44,7 @@ function createRecord(actionValue: number, entryValue?: number): NetworkRecord {
       hashed: { content, hash: actionHash },
       signature: new Uint8Array(64),
     },
-    entry: entryValue !== undefined ? { Present: appEntry } : 'NotApplicable',
+    entry: entryValue !== undefined ? { Present: appEntry } : 'NA',
   };
 }
 

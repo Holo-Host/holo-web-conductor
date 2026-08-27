@@ -66,7 +66,7 @@ function makeNetworkRecord(actionSeq: number, hashSeed: number): NetworkRecord {
       },
       signature: new Uint8Array(64).fill(0xab),
     }),
-    entry: 'NotApplicable',
+    entry: 'NA',
   };
 }
 
@@ -212,9 +212,9 @@ describe('recoverChainFromDHT', () => {
       expect(records[0].entry!.entry_type).toBe('App');
     });
 
-    it('entry is null when NetworkEntry is NotApplicable', () => {
+    it('entry is null when NetworkEntry is NA', () => {
       const hash0 = mockActionHash(30);
-      const record0 = makeNetworkRecord(0, 30); // entry = 'NotApplicable'
+      const record0 = makeNetworkRecord(0, 30); // entry = 'NA'
       mockNetwork.addRecord(hash0, record0);
 
       vi.spyOn(mockNetwork, 'getAgentActivitySync').mockReturnValue({
@@ -545,7 +545,7 @@ describe('recoverChainFromDHT', () => {
           },
           signature: new Uint8Array(64),
         }),
-        entry: 'NotApplicable',
+        entry: 'NA',
       };
       mockNetwork.addRecord(hash0, record);
 
@@ -581,7 +581,7 @@ describe('recoverChainFromDHT', () => {
           },
           signature: new Uint8Array(64),
         }),
-        entry: 'NotApplicable',
+        entry: 'NA',
       };
       mockNetwork.addRecord(hash0, record);
 

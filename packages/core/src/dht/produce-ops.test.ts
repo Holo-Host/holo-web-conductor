@@ -118,9 +118,9 @@ describe("produceOpsFromRecord: RecordEntry -> OpEntry mapping", () => {
     expect("opEntry" in createRecord && createRecord.opEntry).toEqual(opEntryHidden());
   });
 
-  it("NotApplicable -> OpEntry::ActionOnly (not Hidden)", () => {
+  it("NA -> OpEntry::ActionOnly (not Hidden)", () => {
     const record = mockRecord(mockCreateAction(), {
-      NotApplicable: undefined,
+      NA: undefined,
     } as unknown as RecordEntry);
 
     const ops = produceOpsFromRecord(record);
@@ -141,7 +141,7 @@ describe("produceOpsFromRecord: RecordEntry -> OpEntry mapping", () => {
   it("CreateEntry op is still skipped when the entry isn't Present, regardless of which non-Present state", () => {
     for (const recordEntry of [
       { Hidden: undefined },
-      { NotApplicable: undefined },
+      { NA: undefined },
       { NotStored: undefined },
     ] as unknown as RecordEntry[]) {
       const ops = produceOpsFromRecord(mockRecord(mockCreateAction(), recordEntry));

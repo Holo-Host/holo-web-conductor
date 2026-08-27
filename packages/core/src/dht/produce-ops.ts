@@ -33,11 +33,15 @@ import {
  * Extract the entry from a Record, if disclosed.
  *
  * `Record.entry` (client-js `RecordEntry`) is `{ Present: Entry }` when the
- * entry is included, or one of `{ Hidden }` / `{ NotApplicable }` /
- * `{ NotStored }` otherwise - all three of which this treats as "no entry"
- * for the purpose of the `CreateEntry`-skip check below, mirroring Rust's
- * `RecordEntry::as_option()`. (The distinction *between* those three states
- * matters for `OpEntry` - see `opEntryFromRecordEntry`.)
+ * entry is included. For "no entry" this module accepts either shape a
+ * caller may hand it: the extension's internal object-keyed transport form
+ * (`{ Hidden }` / `{ NA }` / `{ NotStored }`, from `transportedRecordToRecord`
+ * in `packages/extension`) or Rust's actual bare-string wire form (`"Hidden"`
+ * / `"NA"` / `"NotStored"`, e.g. `record-converter.ts`'s `buildRecord()`
+ * output) - all treated as "no entry" for the purpose of the
+ * `CreateEntry`-skip check below, mirroring Rust's `RecordEntry::as_option()`.
+ * (The distinction *between* those three states matters for `OpEntry` - see
+ * `opEntryFromRecordEntry`.)
  */
 function extractEntryFromRecord(record: Record): Entry | undefined {
   const recordEntry = record.entry;
@@ -80,18 +84,29 @@ function getSignatureFromRecord(record: Record): Signature {
  *
  * Note this maps purely off the `RecordEntry` slot, not the action type:
  * for an action with no associated entry (e.g. `Dna`, `Delete`,
- * `CreateLink`) the record's entry slot is itself `NotApplicable`, which
- * this correctly collapses to `ActionOnly` without needing to inspect the
- * action separately.
+ * `CreateLink`) the record's entry slot is itself "no entry" (Rust `NA`),
+ * which this correctly collapses to `ActionOnly` without needing to inspect
+ * the action separately.
+ *
+ * Accepts either shape callers may pass (see `extractEntryFromRecord`
+ * above): the object-keyed transport form (`{ Hidden }` / `{ NA }` /
+ * `{ NotStored }`) or Rust's bare-string wire form (`"Hidden"` / `"NA"` /
+ * `"NotStored"`) - `record-converter.ts`'s `buildRecord()` emits the latter,
+ * and `genesis.test.ts` feeds that output straight into
+ * `produceOpsFromRecord()`, so this must not assume `record.entry` is
+ * always an object.
  */
 function opEntryFromRecordEntry(recordEntry: RecordEntry): OpEntry {
+  if (typeof recordEntry === "string") {
+    return recordEntry === "Hidden" ? opEntryHidden() : opEntryActionOnly();
+  }
   if ("Present" in recordEntry) {
     return opEntryPresent(recordEntry.Present);
   }
   if ("Hidden" in recordEntry) {
     return opEntryHidden();
   }
-  // NotApplicable | NotStored -> ActionOnly
+  // NA | NotStored -> ActionOnly
   return opEntryActionOnly();
 }
 

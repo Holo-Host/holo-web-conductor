@@ -386,8 +386,8 @@ export function transportedRecordToRecord(transported: any): HolochainRecord {
           entry: new Uint8Array(transported.entry.Present.entry),
         },
       };
-    } else if (transported.entry.NotApplicable !== undefined) {
-      entry = { NotApplicable: undefined };
+    } else if (transported.entry.NA !== undefined) {
+      entry = { NA: undefined };
     }
   }
 

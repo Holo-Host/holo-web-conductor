@@ -124,7 +124,7 @@ export interface NetworkRecord {
 export type NetworkEntry =
   | { Present: Entry }
   | 'Hidden'
-  | 'NotApplicable'
+  | 'NA'
   | 'NotStored';
 
 /**
