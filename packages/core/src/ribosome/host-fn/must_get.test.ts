@@ -487,7 +487,11 @@ describe("must_get_agent_activity", () => {
       expect.fail("Should have thrown");
     } catch (error: any) {
       expect(error.name).toBe("UnresolvedDependenciesError");
-      expect(error.dependencies.Hashes).toHaveLength(1);
+      // must_get_agent_activity's short-circuit payload is
+      // UnresolvedDependencies::AgentActivity(author, chain_filter), not a
+      // bare Hashes list - see must_get_agent_activity.ts.
+      expect(error.dependencies.AgentActivity).toBeDefined();
+      expect(error.dependencies.AgentActivity[0]).toEqual(selfAgent);
     }
   });
 
@@ -933,6 +937,87 @@ describe("must_get_agent_activity", () => {
     expect(() => mustGetAgentActivity(hostContext, ptr, len)).toThrow(
       "until_timestamp is greater than chain_top timestamp"
     );
+  });
+
+  it("UntilTimestamp excludes the below-threshold witness and retains only timestamp >= until_ts", async () => {
+    // Pins Rust's apply_timestamp_filter (holochain_state/src/dht_store/
+    // reads.rs): activity.retain(|a| timestamp >= until_ts). The action
+    // just below the threshold is a determinism witness only, NOT included
+    // in the result. Chain [100, 200, 300], until=250 -> only [300].
+    const selfAgent = callContext.cellId[1];
+    const hashes = [await fakeActionHash(), await fakeActionHash(), await fakeActionHash()];
+    const timestamps = [100n, 200n, 300n];
+
+    mockQueryActions.mockReturnValue(
+      hashes.map((actionHash, i) => ({
+        actionHash,
+        actionType: "Create",
+        actionSeq: i + 1,
+        author: selfAgent,
+        timestamp: timestamps[i],
+        prevActionHash: i === 0 ? null : hashes[i - 1],
+        signature: new Uint8Array(64).fill(i),
+        entryHash: actionHash,
+        entryType: { zome_id: 0, entry_index: 0 },
+      }))
+    );
+
+    const input = {
+      author: selfAgent,
+      chain_filter: {
+        chain_top: hashes[2],
+        limit_conditions: { UntilTimestamp: 250 },
+      },
+    };
+
+    const { ptr, len } = serializeToWasm(instance, input);
+    const resultI64 = mustGetAgentActivity(hostContext, ptr, len);
+    const resultPtr = Number(resultI64 >> 32n);
+    const resultLen = Number(resultI64 & 0xffffffffn);
+    const result = deserializeFromWasm(instance, resultPtr, resultLen);
+
+    // Only the action at timestamp 300 (>= 250) is retained; the witness at
+    // 200 (< 250, proving the chain doesn't stop exactly at the boundary)
+    // and the one at 100 are both excluded.
+    expect(result.Ok).toHaveLength(1);
+    expect(result.Ok[0].action.hashed.hash).toEqual(hashes[2]);
+  });
+
+  it("UntilTimestamp exactly at an action's timestamp retains that action (>= is inclusive)", async () => {
+    const selfAgent = callContext.cellId[1];
+    const hashes = [await fakeActionHash(), await fakeActionHash(), await fakeActionHash()];
+    const timestamps = [100n, 200n, 300n];
+
+    mockQueryActions.mockReturnValue(
+      hashes.map((actionHash, i) => ({
+        actionHash,
+        actionType: "Create",
+        actionSeq: i + 1,
+        author: selfAgent,
+        timestamp: timestamps[i],
+        prevActionHash: i === 0 ? null : hashes[i - 1],
+        signature: new Uint8Array(64).fill(i),
+        entryHash: actionHash,
+        entryType: { zome_id: 0, entry_index: 0 },
+      }))
+    );
+
+    const input = {
+      author: selfAgent,
+      chain_filter: {
+        chain_top: hashes[2],
+        limit_conditions: { UntilTimestamp: 200 },
+      },
+    };
+
+    const { ptr, len } = serializeToWasm(instance, input);
+    const resultI64 = mustGetAgentActivity(hostContext, ptr, len);
+    const resultPtr = Number(resultI64 >> 32n);
+    const resultLen = Number(resultI64 & 0xffffffffn);
+    const result = deserializeFromWasm(instance, resultPtr, resultLen);
+
+    // 200 == until_ts is kept (>=), 100 < until_ts is excluded.
+    expect(result.Ok).toHaveLength(2);
   });
 
   it("throws UnresolvedDependenciesError for UntilHashMissing from the network in validation context", async () => {

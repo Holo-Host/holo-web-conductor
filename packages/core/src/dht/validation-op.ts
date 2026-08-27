@@ -206,6 +206,39 @@ function visibleEntryFor(
 }
 
 /**
+ * Privatize a `Record`'s `entry` slot for the `CreateRecord` op - the
+ * action-authority op, produced for EVERY action (unlike `CreateEntry`,
+ * exempted above).
+ *
+ * Ported from `record.privatized()` in `record_to_op`
+ * (`holochain/crates/holochain/src/core/workflow/app_validation_workflow.rs`,
+ * tag `holochain-0.7.0-rc.5`), whose doc comment is explicit that this
+ * applies "including from ourselves if we are authoring private data" - i.e.
+ * unlike `CreateEntry`, `CreateRecord` hides a private entry even for the
+ * author's own inline validation. Only a `Present` entry can leak; `NA`/
+ * `Hidden`/`NotStored` already carry nothing and pass through unchanged.
+ */
+function privatizedRecordEntry(
+  action: Action,
+  recordEntry: Record["entry"]
+): Record["entry"] {
+  if (!recordEntry || typeof recordEntry !== "object" || !("Present" in recordEntry)) {
+    return recordEntry;
+  }
+  const entryType = actionEntryType(action);
+  if (entryType && isPrivateEntryType(entryType)) {
+    // Wire format uses bare strings for unit RecordEntry variants ("NA",
+    // "Hidden", "NotStored") - see extractEntry's comment above and the
+    // matching convention in dht/produce-ops.ts and the test mocks
+    // (`"NA" as any`). @holochain/client's own `RecordEntry` type declares
+    // these as `{ Hidden: void }` etc instead, another client-js gap, hence
+    // the `unknown` bounce.
+    return "Hidden" as unknown as Record["entry"];
+  }
+  return recordEntry;
+}
+
+/**
  * Extract entry from a Record's RecordEntry field.
  */
 function extractEntry(record: Record): Entry | undefined {
@@ -254,10 +287,14 @@ export function buildOpFromRecord(
   const disclosedEntry = extractEntry(record);
 
   switch (opType) {
-    case ChainOpType.CreateRecord:
+    case ChainOpType.CreateRecord: {
+      const privatizedEntry = privatizedRecordEntry(action, record.entry);
+      const outputRecord: Record =
+        privatizedEntry === record.entry ? record : { ...record, entry: privatizedEntry };
       return {
-        CreateRecord: { record },
+        CreateRecord: { record: outputRecord },
       };
+    }
 
     case ChainOpType.CreateEntry: {
       if (!isNewEntryAction(action) || disclosedEntry === undefined) return null;

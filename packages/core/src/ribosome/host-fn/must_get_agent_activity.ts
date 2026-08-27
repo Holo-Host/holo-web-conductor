@@ -65,8 +65,8 @@ import { toHolochainAction } from "./action-serialization";
 import { bytesEqual } from "./bytes-equal";
 import type { StoredAction } from "../../storage/types";
 import { validateWasmMustGetAgentActivityInput } from "../wasm-io-types";
-import type { ActionHash } from "../../types/holochain-types";
-import type { LimitConditions } from "../../dht/validate-types";
+import type { ActionHash, AgentPubKey } from "../../types/holochain-types";
+import type { ChainFilter, LimitConditions } from "../../dht/validate-types";
 
 export const mustGetAgentActivity: HostFunctionImpl = (
   context,
@@ -107,6 +107,18 @@ export const mustGetAgentActivity: HostFunctionImpl = (
     );
   }
 
+  // The real `ChainFilter` this call is answering, for embedding in
+  // `UnresolvedDependencies::AgentActivity(author, chain_filter)` - Rust's
+  // actual short-circuit payload (`holochain_integrity_types::chain::
+  // UnresolvedDependencies`), rather than a `Hashes`-only approximation.
+  // `chain_top` falls back to an empty hash only for the self path's
+  // malformed-input edge case (chain_top isn't required to reach local
+  // storage, unlike the other-agent path below, which errors first).
+  const requestFilter: ChainFilter = {
+    chain_top: chainTop ?? (new Uint8Array(0) as ActionHash),
+    limit_conditions: limitConditions,
+  };
+
   // Self short-circuit: own chain activity is in local storage
   if (bytesEqual(authorHash, selfAgent)) {
     const storage = getStorageProvider();
@@ -117,7 +129,8 @@ export const mustGetAgentActivity: HostFunctionImpl = (
       allActions,
       authorHash,
       chainTop,
-      limitConditions
+      limitConditions,
+      requestFilter
     );
   }
 
@@ -174,8 +187,13 @@ export const mustGetAgentActivity: HostFunctionImpl = (
     errorType === "UntilTimestampIndeterminate";
 
   if (callContext.isValidationContext && isMissingDataVariant) {
+    // Pre-existing call site (predates Task 16's rework) - fixed alongside
+    // the new self-path UntilHash call site below (I3) since it's the same
+    // one-line correction and `requestFilter` is already in scope: Rust's
+    // short-circuit payload is `UnresolvedDependencies::AgentActivity(author,
+    // chain_filter)`, not a `Hashes`-only approximation.
     throw new UnresolvedDependenciesError({
-      Hashes: [authorHash],
+      AgentActivity: [authorHash as AgentPubKey, requestFilter],
     });
   }
 
@@ -247,6 +265,7 @@ function buildLocalResult(
   authorHash: Uint8Array,
   chainTop: ActionHash | null,
   limitConditions: LimitConditions,
+  requestFilter: ChainFilter,
 ): bigint {
   // Apply chain_top: only actions up to and including chain_top. Without
   // this, the current action being validated would be included, causing
@@ -258,13 +277,16 @@ function buildLocalResult(
     upToChainTop,
     limitConditions,
     callContext,
-    authorHash
+    authorHash,
+    requestFilter
   );
 
   if (!actions || actions.length === 0) {
     if (callContext.isValidationContext) {
+      // Pre-existing call site (predates Task 16) - fixed alongside I3, see
+      // the note on the network-path branch above.
       throw new UnresolvedDependenciesError({
-        Hashes: [authorHash],
+        AgentActivity: [authorHash as AgentPubKey, requestFilter],
       });
     }
     return serializeResult(instance, []);
@@ -350,6 +372,7 @@ function applyLimitConditions(
   limitConditions: LimitConditions,
   callContext: { isValidationContext?: boolean },
   authorHash: Uint8Array,
+  requestFilter: ChainFilter,
 ): StoredAction[] {
   if (limitConditions === "ToGenesis") {
     return upToChainTop;
@@ -377,7 +400,14 @@ function applyLimitConditions(
       );
     }
     if (callContext.isValidationContext) {
-      throw new UnresolvedDependenciesError({ Hashes: [authorHash] });
+      // Rust's short-circuit payload is UnresolvedDependencies::AgentActivity
+      // (author, chain_filter) - holochain_integrity_types::chain -
+      // not a bare Hashes list (validate-types.ts already defines both
+      // variants; this is the "missing from my own chain entirely" case,
+      // which reads as an agent-activity dependency, not an arbitrary hash).
+      throw new UnresolvedDependenciesError({
+        AgentActivity: [authorHash as AgentPubKey, requestFilter],
+      });
     }
     throw new HostFnError("must_get_agent_activity is missing until hash for author");
   }
@@ -390,16 +420,16 @@ function applyLimitConditions(
         "must_get_agent_activity until_timestamp is greater than chain_top timestamp for author"
       );
     }
-    // Include chain_top back down to (and including) the first action
-    // whose timestamp is < untilMicros, or all the way to genesis if none
-    // is older - always determinate for self (see doc comment above).
-    let cutIdx = 0;
-    for (let i = upToChainTop.length - 1; i >= 0; i--) {
-      if (upToChainTop[i].timestamp < untilMicros) {
-        cutIdx = i;
-        break;
-      }
-    }
+    // Ported from Rust's `apply_timestamp_filter`
+    // (`holochain_state/src/dht_store/reads.rs`, tag `holochain-0.7.0-rc.5`):
+    // `activity.retain(|a| a.timestamp() >= until_ts)`. The action(s) with
+    // timestamp BELOW the threshold serve only as a determinism witness
+    // (proving the chain doesn't just stop exactly at the boundary) and are
+    // EXCLUDED from the result - only actions with timestamp >= untilMicros
+    // are kept. Since `upToChainTop` is ascending and `chainHeadAction`
+    // (checked above) always satisfies `timestamp >= untilMicros`, this
+    // always finds a cut index.
+    const cutIdx = upToChainTop.findIndex((a) => a.timestamp >= untilMicros);
     return upToChainTop.slice(cutIdx);
   }
 

@@ -684,17 +684,36 @@ describe("entry privatization in buildOpFromRecord", () => {
     }
   });
 
-  it("hides a private entry from CreateRecord's record", () => {
+  it("hides a private entry from CreateRecord's record (action authority, produced for EVERY action)", () => {
+    // Rust's record_to_op privatizes the record for every op type EXCEPT
+    // CreateEntry - "including from ourselves if we are authoring private
+    // data" (app_validation_workflow.rs). Unlike CreateEntry's
+    // author's-own-inline-validation exemption, CreateRecord must hide it.
     const action = mockPrivateCreateAction();
     const entry = mockEntry();
     const record = mockRecord(action, entry);
 
-    // CreateRecord carries the whole Record as-is (matching Rust's
-    // Op::CreateRecord { record }) - HWC doesn't rebuild the record's own
-    // entry slot here, so this documents current behavior rather than
-    // asserting hiding at this layer.
     const op = buildOpFromRecord(record, ChainOpType.CreateRecord)!;
     expect("CreateRecord" in op).toBe(true);
+    if ("CreateRecord" in op) {
+      const recordEntry = op.CreateRecord.record.entry;
+      expect(recordEntry).not.toEqual({ Present: entry });
+      expect(recordEntry && typeof recordEntry === "object" && "Present" in recordEntry).toBe(
+        false
+      );
+    }
+  });
+
+  it("keeps a public entry present in CreateRecord's record", () => {
+    const action = mockCreateAction(); // Public visibility
+    const entry = mockEntry();
+    const record = mockRecord(action, entry);
+
+    const op = buildOpFromRecord(record, ChainOpType.CreateRecord)!;
+    expect("CreateRecord" in op).toBe(true);
+    if ("CreateRecord" in op) {
+      expect(op.CreateRecord.record.entry).toEqual({ Present: entry });
+    }
   });
 
   it("hides a private entry's new_entry from an Update op", () => {
