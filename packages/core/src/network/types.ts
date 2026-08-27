@@ -84,13 +84,30 @@ export interface RegisterAgentActivity {
 
 /**
  * Must-get agent activity response variants.
- * Matches holochain_types::chain::MustGetAgentActivityResponse
+ *
+ * Matches `holochain_types::chain::MustGetAgentActivityResponse` (tag
+ * `holochain-0.7.0-rc.5`). 0.7 replaced the old `'EmptyRange'` catch-all
+ * with four more specific variants (`UntilHashMissing`,
+ * `UntilTimestampIndeterminate`, `UntilHashAfterChainHead`,
+ * `UntilTimestampGreaterThanChainHead`) - see
+ * `../ribosome/host-fn/must_get_agent_activity.ts` for the decision table
+ * that interprets them, ported from
+ * `holochain/crates/holochain/src/core/ribosome/host_fn/must_get_agent_activity.rs`.
+ *
+ * NOTE: no production `NetworkService` implementation currently exists that
+ * can populate this from a real linker response (the prior
+ * `SyncXHRNetworkService` was removed - see `must_get_agent_activity.ts`'s
+ * doc comment for details) - this type is exercised today only via mocks in
+ * tests, ready for whatever replaces it.
  */
 export type MustGetAgentActivityResponse =
   | { Activity: { activity: RegisterAgentActivity[]; warrants: any[] } }
   | 'IncompleteChain'
   | { ChainTopNotFound: ActionHash }
-  | 'EmptyRange';
+  | { UntilHashMissing: ActionHash }
+  | { UntilTimestampIndeterminate: Timestamp }
+  | { UntilHashAfterChainHead: ActionHash }
+  | { UntilTimestampGreaterThanChainHead: Timestamp };
 
 /**
  * Network record - a record fetched from the network

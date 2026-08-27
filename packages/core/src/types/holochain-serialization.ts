@@ -180,6 +180,37 @@ export interface DeleteLinkDataContent {
   link_add_address: ActionHash;
 }
 
+/**
+ * MigrationTarget - the wire-format target of a chain migration
+ * (`CloseChainDataContent.new_target` / `OpenChainDataContent.prev_target`).
+ *
+ * Externally tagged (serde default, no `#[serde(...)]` override on the Rust
+ * enum): `{"Dna": <DnaHash>}` or `{"Agent": <AgentPubKey>}`. Redefined here
+ * (rather than imported from `../types/holochain-types`) to keep this file's
+ * existing self-contained-from-`@holochain/client`-primitives convention.
+ */
+export type MigrationTarget = { Dna: DnaHash } | { Agent: AgentPubKey };
+
+/**
+ * CloseChain action data
+ * Field order: new_target
+ *
+ * `new_target` is `Option<MigrationTarget>` in Rust - `None` serializes as
+ * `null`, not skipped.
+ */
+export interface CloseChainDataContent {
+  new_target: MigrationTarget | null;
+}
+
+/**
+ * OpenChain action data
+ * Field order: prev_target, close_hash
+ */
+export interface OpenChainDataContent {
+  prev_target: MigrationTarget;
+  close_hash: ActionHash;
+}
+
 // =============================================================================
 // Action Enum (header/data split; data internally tagged with "type" field)
 // =============================================================================
@@ -220,7 +251,9 @@ export type SerializableAction =
   | { header: ActionHeaderContent; data: { type: "Update" } & UpdateDataContent }
   | { header: ActionHeaderContent; data: { type: "Delete" } & DeleteDataContent }
   | { header: ActionHeaderContent; data: { type: "CreateLink" } & CreateLinkDataContent }
-  | { header: ActionHeaderContent; data: { type: "DeleteLink" } & DeleteLinkDataContent };
+  | { header: ActionHeaderContent; data: { type: "DeleteLink" } & DeleteLinkDataContent }
+  | { header: ActionHeaderContent; data: { type: "CloseChain" } & CloseChainDataContent }
+  | { header: ActionHeaderContent; data: { type: "OpenChain" } & OpenChainDataContent };
 
 /**
  * Narrow `SerializableAction` to the variant whose `data.type` is `T`.
@@ -331,6 +364,19 @@ export function orderedData(data: SerializableAction["data"]): Record<string, un
         type: "DeleteLink",
         base_address: data.base_address,
         link_add_address: data.link_add_address,
+      };
+
+    case "CloseChain":
+      return {
+        type: "CloseChain",
+        new_target: data.new_target ?? null,
+      };
+
+    case "OpenChain":
+      return {
+        type: "OpenChain",
+        prev_target: data.prev_target,
+        close_hash: data.close_hash,
       };
 
     default:
@@ -478,6 +524,56 @@ export function buildDeleteLinkAction(params: {
       type: "DeleteLink",
       base_address: params.base_address,
       link_add_address: params.link_add_address,
+    },
+  };
+}
+
+/**
+ * Create a CloseChain action with correct field ordering.
+ */
+export function buildCloseChainAction(params: {
+  author: AgentPubKey;
+  timestamp: Timestamp;
+  action_seq: number;
+  prev_action: ActionHash;
+  new_target?: MigrationTarget | null;
+}): SerializableActionOfType<"CloseChain"> {
+  return {
+    header: {
+      author: params.author,
+      timestamp: params.timestamp,
+      action_seq: params.action_seq,
+      prev_action: params.prev_action,
+    },
+    data: {
+      type: "CloseChain",
+      new_target: params.new_target ?? null,
+    },
+  };
+}
+
+/**
+ * Create an OpenChain action with correct field ordering.
+ */
+export function buildOpenChainAction(params: {
+  author: AgentPubKey;
+  timestamp: Timestamp;
+  action_seq: number;
+  prev_action: ActionHash;
+  prev_target: MigrationTarget;
+  close_hash: ActionHash;
+}): SerializableActionOfType<"OpenChain"> {
+  return {
+    header: {
+      author: params.author,
+      timestamp: params.timestamp,
+      action_seq: params.action_seq,
+      prev_action: params.prev_action,
+    },
+    data: {
+      type: "OpenChain",
+      prev_target: params.prev_target,
+      close_hash: params.close_hash,
     },
   };
 }

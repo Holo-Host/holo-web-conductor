@@ -419,7 +419,7 @@ describe("must_get_agent_activity", () => {
       author: selfAgent,
       chain_filter: {
         chain_top: actionHash,
-        filters: { Take: 50 },
+        limit_conditions: { Take: 50 },
       },
     };
 
@@ -445,7 +445,7 @@ describe("must_get_agent_activity", () => {
       author: selfAgent,
       chain_filter: {
         chain_top: await fakeActionHash(),
-        filters: { Take: 50 },
+        limit_conditions: { Take: 50 },
       },
     };
 
@@ -476,7 +476,7 @@ describe("must_get_agent_activity", () => {
       author: selfAgent,
       chain_filter: {
         chain_top: await fakeActionHash(),
-        filters: { Take: 50 },
+        limit_conditions: { Take: 50 },
       },
     };
 
@@ -499,7 +499,7 @@ describe("must_get_agent_activity", () => {
       author: otherAgent,
       chain_filter: {
         chain_top: await fakeActionHash(),
-        filters: { Take: 50 },
+        limit_conditions: { Take: 50 },
       },
     };
 
@@ -520,7 +520,7 @@ describe("must_get_agent_activity", () => {
       author: otherAgent,
       chain_filter: {
         chain_top: await fakeActionHash(),
-        filters: { Take: 50 },
+        limit_conditions: { Take: 50 },
       },
     };
 
@@ -541,7 +541,7 @@ describe("must_get_agent_activity", () => {
       author: otherAgent,
       chain_filter: {
         chain_top: await fakeActionHash(),
-        filters: { Take: 50 },
+        limit_conditions: { Take: 50 },
       },
     };
 
@@ -571,7 +571,7 @@ describe("must_get_agent_activity", () => {
       author: otherAgent,
       chain_filter: {
         chain_top: await fakeActionHash(),
-        filters: { Take: 50 },
+        limit_conditions: { Take: 50 },
       },
     };
 
@@ -612,7 +612,7 @@ describe("must_get_agent_activity", () => {
       author: selfAgent,
       chain_filter: {
         chain_top: actionHash,
-        filters: { Take: 50 },
+        limit_conditions: { Take: 50 },
       },
     };
 
@@ -659,7 +659,7 @@ describe("must_get_agent_activity", () => {
       author: otherAgent,
       chain_filter: {
         chain_top: actionHash,
-        filters: { Take: 50 },
+        limit_conditions: { Take: 50 },
       },
     };
 
@@ -674,6 +674,370 @@ describe("must_get_agent_activity", () => {
     expect(result.Ok).toHaveLength(1);
     expect(result.Ok[0].cached_entry).toBeNull();
     expect(result.Ok[0].action).toBeDefined();
+  });
+
+  // ==========================================================================
+  // Task 16: 0.7 LimitConditions / response-variant semantics
+  // ==========================================================================
+
+  it("rejects Take(0) for self (input validation runs before local dispatch)", async () => {
+    const selfAgent = callContext.cellId[1];
+
+    const input = {
+      author: selfAgent,
+      chain_filter: {
+        chain_top: await fakeActionHash(),
+        limit_conditions: { Take: 0 },
+      },
+    };
+
+    const { ptr, len } = serializeToWasm(instance, input);
+    expect(() => mustGetAgentActivity(hostContext, ptr, len)).toThrow(
+      "ChainFilter take must be greater than 0"
+    );
+    // Never reaches local storage.
+    expect(mockQueryActions).not.toHaveBeenCalled();
+  });
+
+  it("rejects Take(0) for a non-self agent too, before hitting the network", async () => {
+    const otherAgent = await fakeAgentPubKey();
+    const mockNetworkService = {
+      mustGetAgentActivitySync: vi.fn(),
+    };
+    setNetworkService(mockNetworkService as any);
+
+    const input = {
+      author: otherAgent,
+      chain_filter: {
+        chain_top: await fakeActionHash(),
+        limit_conditions: { Take: 0 },
+      },
+    };
+
+    const { ptr, len } = serializeToWasm(instance, input);
+    expect(() => mustGetAgentActivity(hostContext, ptr, len)).toThrow(
+      "ChainFilter take must be greater than 0"
+    );
+    expect(mockNetworkService.mustGetAgentActivitySync).not.toHaveBeenCalled();
+  });
+
+  it("Take(n) truncates self's chain to the last n actions ending at chain_top", async () => {
+    const selfAgent = callContext.cellId[1];
+    const hashes = [await fakeActionHash(), await fakeActionHash(), await fakeActionHash()];
+
+    mockQueryActions.mockReturnValue(
+      hashes.map((actionHash, i) => ({
+        actionHash,
+        actionType: "Create",
+        actionSeq: i + 1,
+        author: selfAgent,
+        timestamp: BigInt(1000 + i),
+        prevActionHash: i === 0 ? null : hashes[i - 1],
+        signature: new Uint8Array(64).fill(i),
+        entryHash: hashes[i],
+        entryType: { zome_id: 0, entry_index: 0 },
+      }))
+    );
+
+    const input = {
+      author: selfAgent,
+      chain_filter: {
+        chain_top: hashes[2],
+        limit_conditions: { Take: 2 },
+      },
+    };
+
+    const { ptr, len } = serializeToWasm(instance, input);
+    const resultI64 = mustGetAgentActivity(hostContext, ptr, len);
+    const resultPtr = Number(resultI64 >> 32n);
+    const resultLen = Number(resultI64 & 0xffffffffn);
+    const result = deserializeFromWasm(instance, resultPtr, resultLen);
+
+    // Local storage always has the full chain to genesis, so Take(2) just
+    // returns the last 2 of the 3 actions (never "short"/incomplete).
+    expect(result.Ok).toHaveLength(2);
+    expect(result.Ok[1].action.hashed.hash).toEqual(hashes[2]);
+  });
+
+  it("Take(n) larger than the chain returns the whole chain (never IncompleteChain for self)", async () => {
+    const selfAgent = callContext.cellId[1];
+    const actionHash = await fakeActionHash();
+
+    mockQueryActions.mockReturnValue([
+      {
+        actionHash,
+        actionType: "Create",
+        actionSeq: 1,
+        author: selfAgent,
+        timestamp: 1000n,
+        prevActionHash: null,
+        signature: new Uint8Array(64).fill(1),
+        entryHash: await fakeEntryHash(),
+        entryType: { zome_id: 0, entry_index: 0 },
+      },
+    ]);
+
+    const input = {
+      author: selfAgent,
+      chain_filter: {
+        chain_top: actionHash,
+        limit_conditions: { Take: 1000 },
+      },
+    };
+
+    const { ptr, len } = serializeToWasm(instance, input);
+    const resultI64 = mustGetAgentActivity(hostContext, ptr, len);
+    const resultPtr = Number(resultI64 >> 32n);
+    const resultLen = Number(resultI64 & 0xffffffffn);
+    const result = deserializeFromWasm(instance, resultPtr, resultLen);
+
+    expect(result.Ok).toHaveLength(1);
+  });
+
+  it("UntilHash on self walks back to the named action", async () => {
+    const selfAgent = callContext.cellId[1];
+    const hashes = [await fakeActionHash(), await fakeActionHash(), await fakeActionHash()];
+
+    mockQueryActions.mockReturnValue(
+      hashes.map((actionHash, i) => ({
+        actionHash,
+        actionType: "Create",
+        actionSeq: i + 1,
+        author: selfAgent,
+        timestamp: BigInt(1000 + i),
+        prevActionHash: i === 0 ? null : hashes[i - 1],
+        signature: new Uint8Array(64).fill(i),
+        entryHash: actionHash,
+        entryType: { zome_id: 0, entry_index: 0 },
+      }))
+    );
+
+    const input = {
+      author: selfAgent,
+      chain_filter: {
+        chain_top: hashes[2],
+        limit_conditions: { UntilHash: hashes[1] },
+      },
+    };
+
+    const { ptr, len } = serializeToWasm(instance, input);
+    const resultI64 = mustGetAgentActivity(hostContext, ptr, len);
+    const resultPtr = Number(resultI64 >> 32n);
+    const resultLen = Number(resultI64 & 0xffffffffn);
+    const result = deserializeFromWasm(instance, resultPtr, resultLen);
+
+    // Includes hashes[1] and hashes[2], excludes hashes[0].
+    expect(result.Ok).toHaveLength(2);
+  });
+
+  it("UntilHash naming a hash after chain_top is a hard error in every context", async () => {
+    const selfAgent = callContext.cellId[1];
+    const hashes = [await fakeActionHash(), await fakeActionHash(), await fakeActionHash()];
+
+    mockQueryActions.mockReturnValue(
+      hashes.map((actionHash, i) => ({
+        actionHash,
+        actionType: "Create",
+        actionSeq: i + 1,
+        author: selfAgent,
+        timestamp: BigInt(1000 + i),
+        prevActionHash: i === 0 ? null : hashes[i - 1],
+        signature: new Uint8Array(64).fill(i),
+        entryHash: actionHash,
+        entryType: { zome_id: 0, entry_index: 0 },
+      }))
+    );
+
+    const input = {
+      author: selfAgent,
+      // chain_top is the middle action; until_hash names the LAST action,
+      // which has a sequence number after chain_top.
+      chain_filter: {
+        chain_top: hashes[1],
+        limit_conditions: { UntilHash: hashes[2] },
+      },
+    };
+
+    const { ptr, len } = serializeToWasm(instance, input);
+    expect(() => mustGetAgentActivity(hostContext, ptr, len)).toThrow(
+      "until_hash has action sequence after chain_top"
+    );
+  });
+
+  it("UntilHash naming a hash absent from the chain entirely short-circuits in validation context", async () => {
+    const selfAgent = callContext.cellId[1];
+    const actionHash = await fakeActionHash();
+    const missingHash = await fakeActionHash();
+
+    mockQueryActions.mockReturnValue([
+      {
+        actionHash,
+        actionType: "Create",
+        actionSeq: 1,
+        author: selfAgent,
+        timestamp: 1000n,
+        prevActionHash: null,
+        signature: new Uint8Array(64).fill(1),
+        entryHash: await fakeEntryHash(),
+        entryType: { zome_id: 0, entry_index: 0 },
+      },
+    ]);
+
+    const validationContext: CallContext = { ...callContext, isValidationContext: true };
+    const validationHostContext: HostFunctionContext = { instance, callContext: validationContext };
+
+    const input = {
+      author: selfAgent,
+      chain_filter: {
+        chain_top: actionHash,
+        limit_conditions: { UntilHash: missingHash },
+      },
+    };
+
+    const { ptr, len } = serializeToWasm(instance, input);
+    try {
+      mustGetAgentActivity(validationHostContext, ptr, len);
+      expect.fail("Should have thrown");
+    } catch (error: any) {
+      expect(error.name).toBe("UnresolvedDependenciesError");
+    }
+  });
+
+  it("UntilTimestamp greater than chain_top's timestamp is a hard error in every context", async () => {
+    const selfAgent = callContext.cellId[1];
+    const actionHash = await fakeActionHash();
+
+    mockQueryActions.mockReturnValue([
+      {
+        actionHash,
+        actionType: "Create",
+        actionSeq: 1,
+        author: selfAgent,
+        timestamp: 1000n,
+        prevActionHash: null,
+        signature: new Uint8Array(64).fill(1),
+        entryHash: await fakeEntryHash(),
+        entryType: { zome_id: 0, entry_index: 0 },
+      },
+    ]);
+
+    const input = {
+      author: selfAgent,
+      chain_filter: {
+        chain_top: actionHash,
+        limit_conditions: { UntilTimestamp: 2000 },
+      },
+    };
+
+    const { ptr, len } = serializeToWasm(instance, input);
+    expect(() => mustGetAgentActivity(hostContext, ptr, len)).toThrow(
+      "until_timestamp is greater than chain_top timestamp"
+    );
+  });
+
+  it("throws UnresolvedDependenciesError for UntilHashMissing from the network in validation context", async () => {
+    const otherAgent = await fakeAgentPubKey();
+    const mockNetworkService = {
+      mustGetAgentActivitySync: vi.fn().mockReturnValue({
+        UntilHashMissing: await fakeActionHash(),
+      }),
+    };
+    setNetworkService(mockNetworkService as any);
+
+    const validationContext: CallContext = { ...callContext, isValidationContext: true };
+    const validationHostContext: HostFunctionContext = { instance, callContext: validationContext };
+
+    const input = {
+      author: otherAgent,
+      chain_filter: {
+        chain_top: await fakeActionHash(),
+        limit_conditions: { Take: 50 },
+      },
+    };
+
+    const { ptr, len } = serializeToWasm(instance, input);
+    try {
+      mustGetAgentActivity(validationHostContext, ptr, len);
+      expect.fail("Should have thrown");
+    } catch (error: any) {
+      expect(error.name).toBe("UnresolvedDependenciesError");
+    }
+  });
+
+  it("throws HostFnError for UntilTimestampIndeterminate from the network in coordinator context", async () => {
+    const otherAgent = await fakeAgentPubKey();
+    const mockNetworkService = {
+      mustGetAgentActivitySync: vi.fn().mockReturnValue({
+        UntilTimestampIndeterminate: 1234,
+      }),
+    };
+    setNetworkService(mockNetworkService as any);
+
+    const input = {
+      author: otherAgent,
+      chain_filter: {
+        chain_top: await fakeActionHash(),
+        limit_conditions: { Take: 50 },
+      },
+    };
+
+    const { ptr, len } = serializeToWasm(instance, input);
+    expect(() => mustGetAgentActivity(hostContext, ptr, len)).toThrow(
+      "until timestamp is indeterminate"
+    );
+  });
+
+  it("throws HostFnError for UntilHashAfterChainHead from the network regardless of context", async () => {
+    const otherAgent = await fakeAgentPubKey();
+    const mockNetworkService = {
+      mustGetAgentActivitySync: vi.fn().mockReturnValue({
+        UntilHashAfterChainHead: await fakeActionHash(),
+      }),
+    };
+    setNetworkService(mockNetworkService as any);
+
+    const validationContext: CallContext = { ...callContext, isValidationContext: true };
+    const validationHostContext: HostFunctionContext = { instance, callContext: validationContext };
+
+    const input = {
+      author: otherAgent,
+      chain_filter: {
+        chain_top: await fakeActionHash(),
+        limit_conditions: { Take: 50 },
+      },
+    };
+
+    const { ptr, len } = serializeToWasm(instance, input);
+    // Even in validation context, this is a hard error - not UnresolvedDependencies.
+    expect(() => mustGetAgentActivity(validationHostContext, ptr, len)).toThrow(
+      "until_hash has action sequence after chain_top"
+    );
+  });
+
+  it("throws HostFnError for UntilTimestampGreaterThanChainHead from the network regardless of context", async () => {
+    const otherAgent = await fakeAgentPubKey();
+    const mockNetworkService = {
+      mustGetAgentActivitySync: vi.fn().mockReturnValue({
+        UntilTimestampGreaterThanChainHead: 9999,
+      }),
+    };
+    setNetworkService(mockNetworkService as any);
+
+    const validationContext: CallContext = { ...callContext, isValidationContext: true };
+    const validationHostContext: HostFunctionContext = { instance, callContext: validationContext };
+
+    const input = {
+      author: otherAgent,
+      chain_filter: {
+        chain_top: await fakeActionHash(),
+        limit_conditions: { Take: 50 },
+      },
+    };
+
+    const { ptr, len } = serializeToWasm(instance, input);
+    expect(() => mustGetAgentActivity(validationHostContext, ptr, len)).toThrow(
+      "until_timestamp is greater than chain_top timestamp"
+    );
   });
 });
 

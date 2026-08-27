@@ -38,6 +38,13 @@ import { getStorageProvider } from "../storage/storage-provider";
 import { Cascade, getNetworkCache, getNetworkService } from "../network";
 import { toHolochainAction } from "./host-fn/action-serialization";
 import type { StoredAction } from "../storage/types";
+import type { Action } from "../types/holochain-types";
+import {
+  isCreateLinkAction,
+  isDeleteAction,
+  isDeleteLinkAction,
+  isNewEntryAction,
+} from "../types/holochain-types";
 
 const log = createLogger("Validate");
 
@@ -146,20 +153,22 @@ export async function invokeInlineValidation(
 /**
  * Determine which integrity zome(s) to invoke for validation of an Op.
  *
- * Follows Holochain's get_zomes_to_invoke logic from app_validation_workflow.rs:
+ * Follows Holochain's get_zomes_to_invoke logic from app_validation_workflow.rs.
+ * Op variant names are 0.7's (see `../dht/validation-op.ts`'s header comment
+ * for the rename from the pre-0.7 `Store*`/`Register*` names):
  *
- * | Op variant               | Zome resolution                                    |
- * |--------------------------|----------------------------------------------------|
- * | RegisterAgentActivity    | All integrity zomes                                |
- * | StoreRecord (App entry)  | integrity_zomes[action.entry_type.App.zome_index]  |
- * | StoreRecord (non-App)    | All integrity zomes                                |
- * | StoreEntry (App entry)   | integrity_zomes[action.entry_type.App.zome_index]  |
- * | StoreEntry (non-App)     | All integrity zomes                                |
- * | RegisterUpdate (App)     | integrity_zomes[update.entry_type.App.zome_index]  |
- * | RegisterUpdate (non-App) | All integrity zomes                                |
- * | RegisterDelete           | Look up deleted action's entry type zome index     |
- * | RegisterCreateLink       | integrity_zomes[create_link.zome_index]            |
- * | RegisterDeleteLink       | integrity_zomes[create_link.zome_index]            |
+ * | Op variant           | Zome resolution                                    |
+ * |-----------------------|----------------------------------------------------|
+ * | AgentActivity          | All integrity zomes                                |
+ * | CreateRecord (App)     | integrity_zomes[action.entry_type.App.zome_index]  |
+ * | CreateRecord (non-App) | All integrity zomes                                |
+ * | CreateEntry (App)      | integrity_zomes[action.entry_type.App.zome_index]  |
+ * | CreateEntry (non-App)  | All integrity zomes                                |
+ * | Update (App)           | integrity_zomes[update.entry_type.App.zome_index]  |
+ * | Update (non-App)       | All integrity zomes                                |
+ * | Delete                 | Look up deleted action's entry type zome index     |
+ * | CreateLink              | integrity_zomes[create_link.zome_index]            |
+ * | DeleteLink              | integrity_zomes[create_link.zome_index]            |
  */
 function getZomesToInvoke(
   op: Op,
@@ -168,13 +177,13 @@ function getZomesToInvoke(
 ): ZomeDefinition[] {
   const allIntegrity = dnaManifest.integrity_zomes;
 
-  if ("RegisterAgentActivity" in op) {
+  if ("AgentActivity" in op) {
     return allIntegrity;
   }
 
-  if ("StoreRecord" in op) {
-    const action = op.StoreRecord.record.signed_action.hashed.content;
-    const zomeIndex = extractZomeIndexFromAction(action, dnaHash);
+  if ("CreateRecord" in op) {
+    const action = op.CreateRecord.record.signed_action.hashed.content;
+    const zomeIndex = extractZomeIndexFromAction(action);
     if (zomeIndex !== null) {
       const zome = allIntegrity[zomeIndex];
       return zome ? [zome] : allIntegrity;
@@ -182,9 +191,9 @@ function getZomesToInvoke(
     return allIntegrity;
   }
 
-  if ("StoreEntry" in op) {
-    const entryCreationAction = op.StoreEntry.action.hashed.content;
-    const zomeIndex = extractZomeIndexFromEntryCreationAction(entryCreationAction);
+  if ("CreateEntry" in op) {
+    const action = op.CreateEntry.action.hashed.content;
+    const zomeIndex = extractZomeIndexFromAction(action);
     if (zomeIndex !== null) {
       const zome = allIntegrity[zomeIndex];
       return zome ? [zome] : allIntegrity;
@@ -192,10 +201,9 @@ function getZomesToInvoke(
     return allIntegrity;
   }
 
-  if ("RegisterUpdate" in op) {
-    const update = op.RegisterUpdate.update.hashed.content;
-    const entryType = (update as any).entry_type;
-    const zomeIndex = extractZomeIndexFromEntryType(entryType);
+  if ("Update" in op) {
+    const update = op.Update.update.hashed.content;
+    const zomeIndex = extractZomeIndexFromAction(update);
     if (zomeIndex !== null) {
       const zome = allIntegrity[zomeIndex];
       return zome ? [zome] : allIntegrity;
@@ -203,11 +211,13 @@ function getZomesToInvoke(
     return allIntegrity;
   }
 
-  if ("RegisterDelete" in op) {
+  if ("Delete" in op) {
     // Need to look up deleted action's entry type
     // For inline validation, the deleted action should be in local storage
-    const deleteContent = op.RegisterDelete.delete.hashed.content;
-    const deletesAddress = (deleteContent as any).deletes_address;
+    const deleteContent = op.Delete.delete.hashed.content;
+    const deletesAddress = isDeleteAction(deleteContent)
+      ? deleteContent.data.deletes_address
+      : null;
     if (deletesAddress) {
       const storage = getStorageProvider();
       const deletedAction = storage.getAction(deletesAddress);
@@ -222,9 +232,9 @@ function getZomesToInvoke(
     return allIntegrity;
   }
 
-  if ("RegisterCreateLink" in op) {
-    const createLink = op.RegisterCreateLink.create_link.hashed.content;
-    const zomeIndex = (createLink as any).zome_index;
+  if ("CreateLink" in op) {
+    const createLink = op.CreateLink.create_link.hashed.content;
+    const zomeIndex = isCreateLinkAction(createLink) ? createLink.data.zome_index : null;
     if (typeof zomeIndex === "number") {
       const zome = allIntegrity[zomeIndex];
       return zome ? [zome] : allIntegrity;
@@ -232,9 +242,9 @@ function getZomesToInvoke(
     return allIntegrity;
   }
 
-  if ("RegisterDeleteLink" in op) {
-    const createLink = op.RegisterDeleteLink.create_link;
-    const zomeIndex = (createLink as any).zome_index;
+  if ("DeleteLink" in op) {
+    const createLink = op.DeleteLink.create_link;
+    const zomeIndex = isCreateLinkAction(createLink) ? createLink.data.zome_index : null;
     if (typeof zomeIndex === "number") {
       const zome = allIntegrity[zomeIndex];
       return zome ? [zome] : allIntegrity;
@@ -246,56 +256,32 @@ function getZomesToInvoke(
 }
 
 /**
- * Extract zome_index from an Action (internally tagged format).
- * Returns the zome_index from entry_type.App or CreateLink.zome_index.
+ * Extract zome_index from a nested (0.7 `{header, data}`) Action.
+ * Returns the zome_index from `data.entry_type.App` (Create/Update),
+ * `data.zome_index` (CreateLink), or by looking up the original action
+ * (Delete/DeleteLink reference another action by hash).
  */
-function extractZomeIndexFromAction(
-  action: unknown,
-  dnaHash: Uint8Array
-): number | null {
-  if (!action || typeof action !== "object") return null;
-  const a = action as Record<string, unknown>;
-
-  // CreateLink has zome_index directly
-  if (a.type === "CreateLink" && typeof a.zome_index === "number") {
-    return a.zome_index;
+function extractZomeIndexFromAction(action: Action): number | null {
+  if (isCreateLinkAction(action)) {
+    return action.data.zome_index;
   }
 
-  // Delete/DeleteLink - need to look up the original
-  if (a.type === "Delete" || a.type === "DeleteLink") {
-    const address =
-      a.type === "Delete"
-        ? (a as any).deletes_address
-        : (a as any).link_add_address;
-    if (address) {
-      const storage = getStorageProvider();
-      const original = storage.getAction(address);
-      if (original) {
-        return extractZomeIndexFromStoredAction(original);
-      }
-    }
-    return null;
+  if (isDeleteAction(action) || isDeleteLinkAction(action)) {
+    const address = isDeleteAction(action)
+      ? action.data.deletes_address
+      : action.data.link_add_address;
+    const storage = getStorageProvider();
+    const original = storage.getAction(address);
+    return original ? extractZomeIndexFromStoredAction(original) : null;
   }
 
-  // Create/Update have entry_type
-  return extractZomeIndexFromEntryType(a.entry_type);
-}
+  if (isNewEntryAction(action)) {
+    return extractZomeIndexFromEntryType(
+      (action.data as unknown as { entry_type: unknown }).entry_type
+    );
+  }
 
-/**
- * Extract zome_index from an EntryCreationAction (externally tagged).
- */
-function extractZomeIndexFromEntryCreationAction(
-  eca: unknown
-): number | null {
-  if (!eca || typeof eca !== "object") return null;
-  const obj = eca as Record<string, unknown>;
-
-  let inner: Record<string, unknown> | null = null;
-  if ("Create" in obj) inner = obj.Create as Record<string, unknown>;
-  else if ("Update" in obj) inner = obj.Update as Record<string, unknown>;
-
-  if (!inner) return null;
-  return extractZomeIndexFromEntryType(inner.entry_type);
+  return null;
 }
 
 /**
@@ -487,16 +473,17 @@ function buildCreateLinkResolver(
     const action = record.signed_action.hashed.content;
     // Convert to wire format if needed
     const localActionType = (action as unknown as StoredAction).actionType;
-    let wireAction: any;
+    let wireAction: Action;
     if (typeof localActionType === "string") {
       wireAction = toHolochainAction(action as unknown as StoredAction);
     } else {
-      wireAction = action;
+      wireAction = action as unknown as Action;
     }
 
-    // Verify it's a CreateLink and strip the type field
-    if (wireAction.type !== "CreateLink") return null;
-    const { type: _type, ...rest } = wireAction;
-    return rest;
+    // Verify it's a CreateLink. 0.7's DeleteLinkData.create_link carries the
+    // full action (see ../dht/validation-op.ts's header comment), not a
+    // stripped CreateLink struct - no more "strip the type field" step.
+    if (!isCreateLinkAction(wireAction)) return null;
+    return wireAction;
   };
 }

@@ -7,17 +7,53 @@
  * Output: Vec<AgentActivity> (array of { action: SignedActionHashed, cached_entry: null })
  *   (0.7 rename of the 0.6 `RegisterAgentActivity` item struct — same shape,
  *   see holochain_integrity_types::op::AgentActivity. Note this is unrelated
- *   to the `ChainOp::RegisterAgentActivity` DHT-op variant name in
- *   dht/validation-op.ts, which is Task 16's rename to make.)
+ *   to the `ChainOp::AgentActivity` DHT-op variant name in
+ *   dht/validation-op.ts, renamed by Task 16 too.)
  *
  * For self: reads from local source chain storage.
  * For other agents: queries the network via linker (zero-arc node pattern).
  *
- * Error handling matches Holochain's conductor:
- * - Network/cascade failures → WasmError::Host (all contexts)
- * - IncompleteChain/ChainTopNotFound in validation → UnresolvedDependencies (short-circuit)
- * - IncompleteChain/ChainTopNotFound in coordinator → WasmError::Host (hard error)
- * - EmptyRange → WasmError::Host (all contexts)
+ * Response-variant decision table, ported from
+ * `holochain/crates/holochain/src/core/ribosome/host_fn/must_get_agent_activity.rs`
+ * (tag `holochain-0.7.0-rc.5`), which matches on `MustGetAgentActivityResponse`
+ * (`holochain_types::chain`):
+ * - `Activity` → the activity, always (any context)
+ * - `IncompleteChain` | `ChainTopNotFound` | `UntilHashMissing` |
+ *   `UntilTimestampIndeterminate`, in Init/Validate context →
+ *   UnresolvedDependencies (short-circuit; HWC only has a Validate-shaped
+ *   context, no separate Init context)
+ * - same four variants, other (coordinator) context → WasmError::Host (hard
+ *   error), with a variant-specific message
+ * - `UntilHashAfterChainHead` | `UntilTimestampGreaterThanChainHead` →
+ *   WasmError::Host (hard error) in EVERY context - these are impossible
+ *   filter conditions (the referenced hash/timestamp is after chain_top),
+ *   not missing-data conditions, so they never short-circuit
+ * - `ChainFilter`'s `limit_conditions: Take(0)` is rejected as invalid input
+ *   before any local/network dispatch, matching
+ *   `holochain_cascade::Cascade::must_get_agent_activity`'s upfront
+ *   `filter.get_take() == Some(0)` check (surfaces as a Host error
+ *   uniformly, not context-dependent, since it runs before the cascade
+ *   even reaches a local-vs-network branch)
+ *
+ * KNOWN GAP (documented per Task 16's brief): no production `NetworkService`
+ * implementation currently exists that can populate the finer 0.7 response
+ * variants from a real linker response - the prior `SyncXHRNetworkService`
+ * was deleted (see `git log -- packages/core/src/network/sync-xhr-service.ts`)
+ * and nothing has replaced it; `getNetworkService()` returns `null` in
+ * production today. The switch below is therefore forward-compatible
+ * plumbing, verified against mocks in `must_get.test.ts`, not something a
+ * live network response currently exercises. Where the network genuinely
+ * can't distinguish these cases yet, this file does not fabricate a variant
+ * the network can't produce; it lets the existing null/failure handling
+ * apply.
+ *
+ * The SELF path is different: HWC always holds an agent's own complete
+ * chain locally, so `limit_conditions` can be evaluated deterministically
+ * without a network round-trip - see `applyLimitConditions` below. Some
+ * variants (`IncompleteChain`, `UntilTimestampIndeterminate`) can only ever
+ * arise from an INCOMPLETE view of a chain, which is a network-path concern
+ * only: the self path can always compute an exact answer, so those two
+ * never occur for self by construction (documented on `applyLimitConditions`).
  */
 
 import { HostFunctionImpl } from "./base";
@@ -30,6 +66,7 @@ import { bytesEqual } from "./bytes-equal";
 import type { StoredAction } from "../../storage/types";
 import { validateWasmMustGetAgentActivityInput } from "../wasm-io-types";
 import type { ActionHash } from "../../types/holochain-types";
+import type { LimitConditions } from "../../dht/validate-types";
 
 export const mustGetAgentActivity: HostFunctionImpl = (
   context,
@@ -49,28 +86,39 @@ export const mustGetAgentActivity: HostFunctionImpl = (
   );
 
   const authorHash = input.author;
-  const chainFilter = input.chain_filter;
+  const chainFilter =
+    input.chain_filter && typeof input.chain_filter === "object"
+      ? (input.chain_filter as Record<string, unknown>)
+      : null;
 
   // Extract chain_top from the chain_filter
-  let chainTop: ActionHash | null = null;
-  if (chainFilter && typeof chainFilter === "object") {
-    const cf = chainFilter as Record<string, unknown>;
-    if (cf.chain_top instanceof Uint8Array) {
-      chainTop = cf.chain_top as ActionHash;
-    }
+  const chainTop: ActionHash | null =
+    chainFilter && chainFilter.chain_top instanceof Uint8Array
+      ? (chainFilter.chain_top as ActionHash)
+      : null;
+
+  const limitConditions = parseLimitConditions(chainFilter?.limit_conditions);
+
+  // Cascade-level input validation: Take(0) is always invalid, regardless of
+  // self/network path or call context - see the file header comment.
+  if (typeof limitConditions === "object" && "Take" in limitConditions && limitConditions.Take === 0) {
+    throw new HostFnError(
+      "must_get_agent_activity: ChainFilter take must be greater than 0"
+    );
   }
 
   // Self short-circuit: own chain activity is in local storage
   if (bytesEqual(authorHash, selfAgent)) {
     const storage = getStorageProvider();
     const allActions = storage.queryActions(dnaHash, authorHash, {});
-
-    // Apply ChainFilter: only return actions up to and including chain_top.
-    // Without this, the current action being validated would be included,
-    // causing false positives in duplicate-detection validation rules.
-    const actions = applyChainFilter(allActions, chainTop);
-
-    return buildLocalResult(instance, callContext, actions, authorHash);
+    return buildLocalResult(
+      instance,
+      callContext,
+      allActions,
+      authorHash,
+      chainTop,
+      limitConditions
+    );
   }
 
   // chain_top is a required field on ChainFilter per the Rust type.
@@ -96,8 +144,10 @@ export const mustGetAgentActivity: HostFunctionImpl = (
     throw new HostFnError("Network request for must_get_agent_activity failed");
   }
 
-  // MustGetAgentActivityResponse is an enum:
-  // Activity { activity, warrants } | IncompleteChain | ChainTopNotFound | EmptyRange
+  // MustGetAgentActivityResponse is an enum - see network/types.ts for the
+  // full 0.7 variant list (Activity | IncompleteChain | ChainTopNotFound |
+  // UntilHashMissing | UntilTimestampIndeterminate | UntilHashAfterChainHead
+  // | UntilTimestampGreaterThanChainHead).
   //
   // Rust's host fn discards `warrants` and returns only `activity` as
   // Vec<AgentActivity> (see holochain crates/holochain/src/core/ribosome/
@@ -113,28 +163,73 @@ export const mustGetAgentActivity: HostFunctionImpl = (
       ? response
       : Object.keys(response)[0];
 
-  // In validation context, IncompleteChain/ChainTopNotFound → UnresolvedDependencies
-  if (callContext.isValidationContext && (errorType === "IncompleteChain" || errorType === "ChainTopNotFound")) {
+  // These four variants indicate an INCOMPLETE view of the chain (missing
+  // data), so they short-circuit to UnresolvedDependencies in a validation
+  // context (HWC can't retry synchronously, but a later validation pass
+  // might have the data).
+  const isMissingDataVariant =
+    errorType === "IncompleteChain" ||
+    errorType === "ChainTopNotFound" ||
+    errorType === "UntilHashMissing" ||
+    errorType === "UntilTimestampIndeterminate";
+
+  if (callContext.isValidationContext && isMissingDataVariant) {
     throw new UnresolvedDependenciesError({
       Hashes: [authorHash],
     });
   }
 
-  // In coordinator context (or EmptyRange in any context) → WasmError::Host
-  if (errorType === "IncompleteChain") {
-    throw new HostFnError(
-      `must_get_agent_activity chain is incomplete for author`
-    );
-  } else if (errorType === "ChainTopNotFound") {
-    throw new HostFnError(
-      `must_get_agent_activity is missing action for author`
-    );
-  } else {
-    throw new HostFnError(
-      `must_get_agent_activity chain has produced an invalid range`
-    );
+  switch (errorType) {
+    case "IncompleteChain":
+      throw new HostFnError(
+        `must_get_agent_activity chain is incomplete for author`
+      );
+    case "ChainTopNotFound":
+      throw new HostFnError(
+        `must_get_agent_activity is missing action for author`
+      );
+    case "UntilHashMissing":
+      throw new HostFnError(
+        `must_get_agent_activity is missing until hash for author`
+      );
+    case "UntilTimestampIndeterminate":
+      throw new HostFnError(
+        `must_get_agent_activity until timestamp is indeterminate for author`
+      );
+    case "UntilHashAfterChainHead":
+      // Impossible filter condition - always a hard error, any context.
+      throw new HostFnError(
+        `must_get_agent_activity until_hash has action sequence after chain_top for author`
+      );
+    case "UntilTimestampGreaterThanChainHead":
+      // Impossible filter condition - always a hard error, any context.
+      throw new HostFnError(
+        `must_get_agent_activity until_timestamp is greater than chain_top timestamp for author`
+      );
+    default:
+      throw new HostFnError(
+        `must_get_agent_activity chain has produced an invalid range`
+      );
   }
 };
+
+/**
+ * Parse the wire `limit_conditions` field (untyped at the WASM-input
+ * validation layer - see `validateWasmMustGetAgentActivityInput`) into
+ * {@link LimitConditions}. Anything unrecognized (including a missing
+ * field, for callers still on the pre-0.7 `filters` shape) defaults to
+ * `"ToGenesis"`, matching Rust's `#[default]` on `LimitConditions::ToGenesis`.
+ */
+function parseLimitConditions(raw: unknown): LimitConditions {
+  if (raw === "ToGenesis") return "ToGenesis";
+  if (raw && typeof raw === "object") {
+    const r = raw as Record<string, unknown>;
+    if (typeof r.Take === "number") return { Take: r.Take };
+    if (typeof r.UntilTimestamp === "number") return { UntilTimestamp: r.UntilTimestamp };
+    if (r.UntilHash instanceof Uint8Array) return { UntilHash: r.UntilHash };
+  }
+  return "ToGenesis";
+}
 
 /**
  * Build AgentActivity[] result from local storage actions.
@@ -148,9 +243,24 @@ export const mustGetAgentActivity: HostFunctionImpl = (
 function buildLocalResult(
   instance: WebAssembly.Instance,
   callContext: { isValidationContext?: boolean },
-  actions: StoredAction[],
+  allActions: StoredAction[],
   authorHash: Uint8Array,
+  chainTop: ActionHash | null,
+  limitConditions: LimitConditions,
 ): bigint {
+  // Apply chain_top: only actions up to and including chain_top. Without
+  // this, the current action being validated would be included, causing
+  // false positives in duplicate-detection validation rules.
+  const upToChainTop = applyChainTop(allActions, chainTop);
+
+  const actions = applyLimitConditions(
+    allActions,
+    upToChainTop,
+    limitConditions,
+    callContext,
+    authorHash
+  );
+
   if (!actions || actions.length === 0) {
     if (callContext.isValidationContext) {
       throw new UnresolvedDependenciesError({
@@ -178,15 +288,12 @@ function buildLocalResult(
 }
 
 /**
- * Apply ChainFilter to a list of actions.
- *
- * Holochain's ChainFilter specifies a chain_top hash. The filter means:
- * "return all actions from the beginning of the chain up to and including
- * the action with this hash." Actions after chain_top are excluded.
+ * Apply the ChainFilter's `chain_top`: only return actions from genesis up
+ * to and including the action with this hash.
  *
  * The actions are assumed to be sorted by actionSeq ascending.
  */
-function applyChainFilter(
+function applyChainTop(
   actions: StoredAction[],
   chainTop: ActionHash | null
 ): StoredAction[] {
@@ -208,4 +315,93 @@ function applyChainFilter(
 
   // Return actions from genesis up to and including chain_top
   return actions.slice(0, chainTopIdx + 1);
+}
+
+/**
+ * Apply `LimitConditions` to the self-agent's chain (already sliced to
+ * `chain_top` by {@link applyChainTop}).
+ *
+ * Ported from the semantics documented on
+ * `holochain_integrity_types::chain::LimitConditions` (tag
+ * `holochain-0.7.0-rc.5`), specialized to the case HWC's self path always
+ * has: the COMPLETE chain, reaching genesis, available locally. Two
+ * consequences that don't hold for the (unimplemented) network path:
+ * - `Take(n)` can never be "short" the way the network's `IncompleteChain`
+ *   describes (missing data before genesis) - self storage always has
+ *   everything back to genesis, so a `Take(n)` bigger than the chain simply
+ *   returns the whole chain.
+ * - `UntilTimestamp` can never be `UntilTimestampIndeterminate` (that
+ *   variant means "no witness of a timestamp below the threshold was found
+ *   AND genesis wasn't reached") - for self, genesis is always reachable,
+ *   so the answer is always determinate.
+ *
+ * What DOES still apply for self: `UntilHash`/`UntilTimestamp` naming a
+ * point after `chain_top` is an invalid, impossible-to-satisfy filter
+ * (`UntilHashAfterChainHead`/`UntilTimestampGreaterThanChainHead` - a hard
+ * error in every context), and `UntilHash` naming a hash that doesn't
+ * appear anywhere on this chain at all maps to `UntilHashMissing`
+ * (short-circuits to UnresolvedDependencies in a validation context, since
+ * from this agent's own database that really does look like "not on my
+ * chain" rather than a definite bad-input error).
+ */
+function applyLimitConditions(
+  allActions: StoredAction[],
+  upToChainTop: StoredAction[],
+  limitConditions: LimitConditions,
+  callContext: { isValidationContext?: boolean },
+  authorHash: Uint8Array,
+): StoredAction[] {
+  if (limitConditions === "ToGenesis") {
+    return upToChainTop;
+  }
+
+  if ("Take" in limitConditions) {
+    const n = limitConditions.Take;
+    // Take(0) is rejected upstream before this function is ever called.
+    return n >= upToChainTop.length ? upToChainTop : upToChainTop.slice(upToChainTop.length - n);
+  }
+
+  if ("UntilHash" in limitConditions) {
+    const targetHash = limitConditions.UntilHash;
+    const idxInSlice = upToChainTop.findIndex((a) => bytesEqual(a.actionHash, targetHash));
+    if (idxInSlice !== -1) {
+      return upToChainTop.slice(idxInSlice);
+    }
+    // Not within [genesis, chain_top] - check if it's on the chain at all,
+    // just after chain_top (an invalid/impossible filter) vs genuinely
+    // absent (UntilHashMissing).
+    const existsElsewhere = allActions.some((a) => bytesEqual(a.actionHash, targetHash));
+    if (existsElsewhere) {
+      throw new HostFnError(
+        "must_get_agent_activity until_hash has action sequence after chain_top for author"
+      );
+    }
+    if (callContext.isValidationContext) {
+      throw new UnresolvedDependenciesError({ Hashes: [authorHash] });
+    }
+    throw new HostFnError("must_get_agent_activity is missing until hash for author");
+  }
+
+  if ("UntilTimestamp" in limitConditions) {
+    const untilMicros = BigInt(limitConditions.UntilTimestamp);
+    const chainHeadAction = upToChainTop[upToChainTop.length - 1];
+    if (chainHeadAction && untilMicros > chainHeadAction.timestamp) {
+      throw new HostFnError(
+        "must_get_agent_activity until_timestamp is greater than chain_top timestamp for author"
+      );
+    }
+    // Include chain_top back down to (and including) the first action
+    // whose timestamp is < untilMicros, or all the way to genesis if none
+    // is older - always determinate for self (see doc comment above).
+    let cutIdx = 0;
+    for (let i = upToChainTop.length - 1; i >= 0; i--) {
+      if (upToChainTop[i].timestamp < untilMicros) {
+        cutIdx = i;
+        break;
+      }
+    }
+    return upToChainTop.slice(cutIdx);
+  }
+
+  return upToChainTop;
 }
