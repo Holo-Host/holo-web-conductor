@@ -50,23 +50,55 @@
  * See the `limit_conditions` divergence noted next for the specific way
  * today's remote response doesn't yet match what was actually requested.
  *
- * REMOTE `limit_conditions` DIVERGENCE (tracked as a follow-up - see
- * STEPS/31_COMPLETION.md "Tracked follow-ups"): the decision table above
- * reads as full self/network parity, but only the SELF path
- * (`applyLimitConditions` below) actually applies `chain_filter
- * .limit_conditions` (`Take`/`UntilHash`/`UntilTimestamp`) with 0.7
- * semantics. The network path below sends the linker only `agent`,
- * `chain_top`, and `include_cached_entries` (see
- * `ProxyNetworkService.mustGetAgentActivitySync` in
+ * REMOTE `limit_conditions` handling (client-side post-filter): the wire
+ * request to the linker still only sends `agent`, `chain_top`, and
+ * `include_cached_entries` (see `ProxyNetworkService
+ * .mustGetAgentActivitySync` in
  * `packages/extension/src/offscreen/ribosome-worker.ts`) - it does not
- * thread `limit_conditions` over the wire at all. The linker's handler
+ * thread `chain_filter.limit_conditions` over the wire. The linker's handler
  * hardcodes `limit_conditions: LimitConditions::ToGenesis` on every request
- * regardless of what was asked for (see h2hc-linker's `routes/dht.rs`), so a
- * remote `must_get_agent_activity` call with a non-`ToGenesis` filter
- * (`Take(n)`, `UntilHash`, or `UntilTimestamp`) gets back the other agent's
- * `ToGenesis` chain unfiltered, not the requested slice. This file does not
- * implement client-side post-filtering to paper over that gap; it is left
- * for the linker/REST threading follow-up.
+ * (see h2hc-linker's `routes/dht.rs`), so the network round-trip always asks
+ * for (and, on success, always receives) the OTHER agent's complete chain
+ * from genesis to the given `chain_top` - not the slice the WASM guest
+ * actually asked for. Threading the real filter over the wire so the linker
+ * (and the remote peer's own conductor) can do this filtering server-side
+ * remains a tracked efficiency follow-up (see STEPS/31_COMPLETION.md
+ * "Tracked follow-ups").
+ *
+ * What changed here: this file no longer returns that unfiltered `ToGenesis`
+ * response as-is. `ToGenesis` is the maximal superset of every other
+ * `LimitConditions` variant when walking backward from the same `chain_top`
+ * - `Take(n)`, `UntilHash`, and `UntilTimestamp` all select a prefix of it.
+ * So the actual requested `limit_conditions` is applied CLIENT-SIDE, in this
+ * file, to the `ToGenesis` response before it reaches the WASM guest -
+ * `filterRemoteAgentActivity` below, which normalizes the wire response
+ * (`RegisterAgentActivity[]`, chain-head-first / descending `action_seq`,
+ * per Rust's `merge_agent_activity` sort order in
+ * `holochain_state::dht_store::reads`) into the same ascending,
+ * `chain_top`-truncated shape the self path already produces via
+ * `applyChainTop`, and then reuses the SAME `applyLimitConditions` the self
+ * path uses (now generalized over an `ActivityAccessors<T>` so it can read
+ * either `StoredAction[]` or the normalized remote shape) before reversing
+ * back to the wire's descending order. Because `ToGenesis` is the maximal
+ * superset, this reproduces exactly what a real Rust conductor would have
+ * returned had the narrower filter been threaded through, including the
+ * error variants (`UntilHashMissing`, `UntilHashAfterChainHead` where
+ * derivable, `UntilTimestampIndeterminate`/`IncompleteChain`, `Take(0)`).
+ *
+ * One residual gap from not threading the filter over the wire: the self
+ * path's `UntilHashAfterChainHead` detection needs to know whether the
+ * target hash exists ANYWHERE past `chain_top` in the agent's full chain
+ * (self always has this locally). The remote `ToGenesis` response is
+ * bounded exactly at `chain_top` - HWC never receives data past it - so
+ * that check is structurally unavailable for the remote path.
+ * `filterRemoteAgentActivity` passes `null` for the self path's
+ * "elsewhere" data in this case, which makes an `UntilHash` target that's
+ * absent from `[genesis, chain_top]` resolve to `UntilHashMissing` /
+ * `UnresolvedDependencies` (safe: triggers a retry rather than asserting a
+ * wrong verdict) rather than the hard `UntilHashAfterChainHead` error a
+ * real conductor could produce in that specific edge case. This does not
+ * risk a false "Valid" - it only means HWC retries or errors instead of
+ * short-circuiting immediately for that one impossible-filter edge case.
  *
  * The SELF path is different: HWC always holds an agent's own complete
  * chain locally, so `limit_conditions` can be evaluated deterministically
@@ -75,6 +107,10 @@
  * arise from an INCOMPLETE view of a chain, which is a network-path concern
  * only: the self path can always compute an exact answer, so those two
  * never occur for self by construction (documented on `applyLimitConditions`).
+ * The remote path defensively re-derives "did this response actually reach
+ * genesis" from the returned `action_seq`s (contiguous run down to 0) rather
+ * than assuming the wire's `ToGenesis` request guarantees it, and treats a
+ * response that doesn't as `IncompleteChain`.
  */
 
 import { HostFunctionImpl } from "./base";
@@ -88,6 +124,7 @@ import type { StoredAction } from "../../storage/types";
 import { validateWasmMustGetAgentActivityInput } from "../wasm-io-types";
 import type { ActionHash, AgentPubKey } from "../../types/holochain-types";
 import type { ChainFilter, LimitConditions } from "../../dht/validate-types";
+import type { RegisterAgentActivity } from "../../network";
 
 export const mustGetAgentActivity: HostFunctionImpl = (
   context,
@@ -188,7 +225,15 @@ export const mustGetAgentActivity: HostFunctionImpl = (
   // host_fn/must_get_agent_activity.rs: `Activity {activity, warrants: _} => Ok(activity)`).
   if (typeof response === "object" && "Activity" in response) {
     const { activity } = response.Activity;
-    return serializeResult(instance, activity);
+    const filtered = filterRemoteAgentActivity(
+      activity,
+      chainTop,
+      limitConditions,
+      callContext,
+      authorHash,
+      requestFilter
+    );
+    return serializeResult(instance, filtered);
   }
 
   // Non-success responses: match Holochain's error handling per context
@@ -291,7 +336,7 @@ function buildLocalResult(
   // Apply chain_top: only actions up to and including chain_top. Without
   // this, the current action being validated would be included, causing
   // false positives in duplicate-detection validation rules.
-  const upToChainTop = applyChainTop(allActions, chainTop);
+  const upToChainTop = applyChainTop(allActions, chainTop, storedActionAccessors);
 
   const actions = applyLimitConditions(
     allActions,
@@ -299,7 +344,8 @@ function buildLocalResult(
     limitConditions,
     callContext,
     authorHash,
-    requestFilter
+    requestFilter,
+    storedActionAccessors
   );
 
   if (!actions || actions.length === 0) {
@@ -331,22 +377,42 @@ function buildLocalResult(
 }
 
 /**
+ * Field accessors so {@link applyChainTop} and {@link applyLimitConditions}
+ * can operate identically over either shape of activity data HWC has to
+ * filter: the self path's `StoredAction[]` (native storage format) and the
+ * remote path's normalized {@link RemoteActivityEntry} (projected from the
+ * wire's `RegisterAgentActivity[]` - see `filterRemoteAgentActivity`).
+ */
+interface ActivityAccessors<T> {
+  hash(item: T): Uint8Array;
+  actionSeq(item: T): number;
+  timestamp(item: T): bigint;
+}
+
+const storedActionAccessors: ActivityAccessors<StoredAction> = {
+  hash: (a) => a.actionHash,
+  actionSeq: (a) => a.actionSeq,
+  timestamp: (a) => a.timestamp,
+};
+
+/**
  * Apply the ChainFilter's `chain_top`: only return actions from genesis up
  * to and including the action with this hash.
  *
  * The actions are assumed to be sorted by actionSeq ascending.
  */
-function applyChainTop(
-  actions: StoredAction[],
-  chainTop: ActionHash | null
-): StoredAction[] {
+function applyChainTop<T>(
+  actions: T[],
+  chainTop: ActionHash | null,
+  accessors: ActivityAccessors<T>
+): T[] {
   if (!chainTop || actions.length === 0) {
     return actions;
   }
 
   // Find the chain_top action by hash
   const chainTopIdx = actions.findIndex((a) =>
-    bytesEqual(a.actionHash, chainTop)
+    bytesEqual(accessors.hash(a), chainTop)
   );
 
   if (chainTopIdx === -1) {
@@ -386,15 +452,27 @@ function applyChainTop(
  * (short-circuits to UnresolvedDependencies in a validation context, since
  * from this agent's own database that really does look like "not on my
  * chain" rather than a definite bad-input error).
+ *
+ * Generalized (per {@link ActivityAccessors}) so the remote path can reuse
+ * this same rule set over its own normalized activity shape - see
+ * `filterRemoteAgentActivity`. `allActions` is the one piece that isn't
+ * available identically on both paths: self always has its complete local
+ * chain to check "does this hash exist anywhere, even after chain_top"
+ * against; the remote `ToGenesis` response is bounded exactly at
+ * `chain_top`, so the remote caller passes `null` here, which makes the
+ * `UntilHashAfterChainHead` branch below unreachable for remote (a
+ * documented residual gap - see the file header comment) and folds that
+ * case into `UntilHashMissing` instead.
  */
-function applyLimitConditions(
-  allActions: StoredAction[],
-  upToChainTop: StoredAction[],
+function applyLimitConditions<T>(
+  allActions: T[] | null,
+  upToChainTop: T[],
   limitConditions: LimitConditions,
   callContext: { isValidationContext?: boolean },
   authorHash: Uint8Array,
   requestFilter: ChainFilter,
-): StoredAction[] {
+  accessors: ActivityAccessors<T>,
+): T[] {
   if (limitConditions === "ToGenesis") {
     return upToChainTop;
   }
@@ -407,14 +485,18 @@ function applyLimitConditions(
 
   if ("UntilHash" in limitConditions) {
     const targetHash = limitConditions.UntilHash;
-    const idxInSlice = upToChainTop.findIndex((a) => bytesEqual(a.actionHash, targetHash));
+    const idxInSlice = upToChainTop.findIndex((a) => bytesEqual(accessors.hash(a), targetHash));
     if (idxInSlice !== -1) {
       return upToChainTop.slice(idxInSlice);
     }
     // Not within [genesis, chain_top] - check if it's on the chain at all,
     // just after chain_top (an invalid/impossible filter) vs genuinely
-    // absent (UntilHashMissing).
-    const existsElsewhere = allActions.some((a) => bytesEqual(a.actionHash, targetHash));
+    // absent (UntilHashMissing). `allActions` is null for the remote path
+    // (no data past chain_top is available), which always takes the "not
+    // found elsewhere" branch below.
+    const existsElsewhere = allActions
+      ? allActions.some((a) => bytesEqual(accessors.hash(a), targetHash))
+      : false;
     if (existsElsewhere) {
       throw new HostFnError(
         "must_get_agent_activity until_hash has action sequence after chain_top for author"
@@ -436,7 +518,7 @@ function applyLimitConditions(
   if ("UntilTimestamp" in limitConditions) {
     const untilMicros = BigInt(limitConditions.UntilTimestamp);
     const chainHeadAction = upToChainTop[upToChainTop.length - 1];
-    if (chainHeadAction && untilMicros > chainHeadAction.timestamp) {
+    if (chainHeadAction && untilMicros > accessors.timestamp(chainHeadAction)) {
       throw new HostFnError(
         "must_get_agent_activity until_timestamp is greater than chain_top timestamp for author"
       );
@@ -450,9 +532,127 @@ function applyLimitConditions(
     // are kept. Since `upToChainTop` is ascending and `chainHeadAction`
     // (checked above) always satisfies `timestamp >= untilMicros`, this
     // always finds a cut index.
-    const cutIdx = upToChainTop.findIndex((a) => a.timestamp >= untilMicros);
+    const cutIdx = upToChainTop.findIndex((a) => accessors.timestamp(a) >= untilMicros);
     return upToChainTop.slice(cutIdx);
   }
 
   return upToChainTop;
+}
+
+/**
+ * Normalized projection of a wire `RegisterAgentActivity` entry, carrying
+ * just the fields {@link applyChainTop}/{@link applyLimitConditions} need
+ * plus the original entry (`raw`) so it can be serialized back out
+ * unmodified once filtering has picked which entries survive.
+ */
+interface RemoteActivityEntry {
+  raw: RegisterAgentActivity;
+  hash: ActionHash;
+  actionSeq: number;
+  timestamp: bigint;
+}
+
+const remoteActivityAccessors: ActivityAccessors<RemoteActivityEntry> = {
+  hash: (e) => e.hash,
+  actionSeq: (e) => e.actionSeq,
+  timestamp: (e) => e.timestamp,
+};
+
+/**
+ * Project a wire `RegisterAgentActivity` into the fields the shared filter
+ * functions need. The wire `Action` splits into `{ header, data }` (0.7
+ * shape - see `holochain-types.ts`'s `WireAction` doc); `header` carries
+ * `action_seq`/`timestamp` for every variant, including `Dna` (genesis).
+ */
+function toRemoteActivityEntry(item: RegisterAgentActivity): RemoteActivityEntry {
+  const content = item.action.hashed.content as unknown as {
+    header?: { action_seq?: number; timestamp?: number };
+  };
+  return {
+    raw: item,
+    hash: item.action.hashed.hash as ActionHash,
+    actionSeq: content?.header?.action_seq ?? 0,
+    timestamp: BigInt(content?.header?.timestamp ?? 0),
+  };
+}
+
+/**
+ * Does this (already genesis-to-chain_top-bounded) run of entries actually
+ * reach genesis with no gaps? True self-genesis is `action_seq === 0`
+ * (the `Dna` action); a real conductor's `ToGenesis` response is only
+ * `Activity` (as opposed to `IncompleteChain`) when it's gap-free down to
+ * genesis (see `check_agent_activity_completeness` /
+ * `holochain_state::dht_store::reads`), but this is re-derived from the
+ * data rather than assumed, per the file header comment.
+ */
+function remoteActivityReachesGenesis(ascending: RemoteActivityEntry[]): boolean {
+  if (ascending.length === 0 || ascending[0].actionSeq !== 0) {
+    return false;
+  }
+  for (let i = 1; i < ascending.length; i++) {
+    if (ascending[i].actionSeq !== ascending[i - 1].actionSeq + 1) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Client-side post-filter for the remote `must_get_agent_activity` path -
+ * see the "REMOTE `limit_conditions` handling" section of the file header
+ * comment for the full rationale.
+ *
+ * `activity` is the wire's `RegisterAgentActivity[]` from a successful
+ * `{ Activity }` response to the (always-`ToGenesis`) network request, in
+ * Rust's chain-head-first / descending-`action_seq` order (`merge_agent_
+ * activity` in `holochain_state::dht_store::reads`). This function
+ * normalizes it to ascending order to reuse `applyChainTop`/
+ * `applyLimitConditions` unchanged, applies the WASM guest's actual
+ * requested filter, and reverses the result back to the wire's descending
+ * order so guest code sees the same ordering convention a real conductor
+ * would produce for that filter.
+ */
+function filterRemoteAgentActivity(
+  activity: RegisterAgentActivity[],
+  chainTop: ActionHash | null,
+  limitConditions: LimitConditions,
+  callContext: { isValidationContext?: boolean },
+  authorHash: Uint8Array,
+  requestFilter: ChainFilter,
+): RegisterAgentActivity[] {
+  // Rust's wire order is descending (chain head / most recent first);
+  // reverse to ascending (genesis first) to match the self path's shape.
+  const ascending = [...activity].reverse().map(toRemoteActivityEntry);
+
+  // Defensive re-derivation of "did this ToGenesis response actually reach
+  // genesis" - do not assume it from the wire contract alone (file header
+  // comment). A response that doesn't is treated exactly like the
+  // top-level `IncompleteChain` wire variant.
+  if (!remoteActivityReachesGenesis(ascending)) {
+    if (callContext.isValidationContext) {
+      throw new UnresolvedDependenciesError({
+        AgentActivity: [authorHash as AgentPubKey, requestFilter],
+      });
+    }
+    throw new HostFnError(
+      "must_get_agent_activity chain is incomplete for author"
+    );
+  }
+
+  const upToChainTop = applyChainTop(ascending, chainTop, remoteActivityAccessors);
+
+  const filtered = applyLimitConditions(
+    // No data past chain_top is available for the remote path - see the
+    // `applyLimitConditions` doc comment.
+    null,
+    upToChainTop,
+    limitConditions,
+    callContext,
+    authorHash,
+    requestFilter,
+    remoteActivityAccessors
+  );
+
+  // Reverse back to the wire's descending order before returning.
+  return filtered.map((entry) => entry.raw).reverse();
 }

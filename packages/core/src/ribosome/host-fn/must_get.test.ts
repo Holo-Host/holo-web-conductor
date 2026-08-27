@@ -638,10 +638,16 @@ describe("must_get_agent_activity", () => {
     const otherAgent = await fakeAgentPubKey();
     const actionHash = await fakeActionHash();
 
+    // A single-action chain: this action IS genesis (action_seq 0), which
+    // is what makes the remote path's "did this ToGenesis response reach
+    // genesis" check (see filterRemoteAgentActivity) accept it.
     const agentActivityItem = {
       action: {
         hashed: {
-          content: { type: "Create" },
+          content: {
+            header: { author: otherAgent, timestamp: 1000, action_seq: 0 },
+            data: { type: "Dna" },
+          },
           hash: actionHash,
         },
         signature: new Uint8Array(64).fill(5),
@@ -1122,6 +1128,243 @@ describe("must_get_agent_activity", () => {
     const { ptr, len } = serializeToWasm(instance, input);
     expect(() => mustGetAgentActivity(validationHostContext, ptr, len)).toThrow(
       "until_timestamp is greater than chain_top timestamp"
+    );
+  });
+
+  // ==========================================================================
+  // Finding 1: client-side post-filter of the remote ToGenesis response.
+  //
+  // The linker always requests LimitConditions::ToGenesis over the wire
+  // regardless of what the WASM guest actually asked for, so these tests
+  // build a full genesis-to-chain_top `RegisterAgentActivity[]` (in Rust's
+  // real chain-head-first / descending action_seq wire order - see
+  // `merge_agent_activity` in holochain_state::dht_store::reads) and assert
+  // must_get_agent_activity.ts narrows it down to what the self path would
+  // have produced for the same filter+chain.
+  // ==========================================================================
+
+  /** Build a wire RegisterAgentActivity entry with a real header (action_seq/timestamp). */
+  function remoteActivityEntry(
+    author: Uint8Array,
+    hash: Uint8Array,
+    actionSeq: number,
+    timestamp: number,
+  ) {
+    return {
+      action: {
+        hashed: {
+          content: {
+            header: { author, timestamp, action_seq: actionSeq },
+            data: actionSeq === 0 ? { type: "Dna" } : { type: "Create" },
+          },
+          hash,
+        },
+        signature: new Uint8Array(64).fill(actionSeq),
+      },
+      cached_entry: null,
+    };
+  }
+
+  /** Descending (chain-head-first) wire order, matching a real conductor's response. */
+  function toWireOrder<T>(ascendingItems: T[]): T[] {
+    return [...ascendingItems].reverse();
+  }
+
+  it("Take(n) truncates the remote ToGenesis response to match the self path", async () => {
+    const otherAgent = await fakeAgentPubKey();
+    const hashes = [await fakeActionHash(), await fakeActionHash(), await fakeActionHash()];
+    const ascending = hashes.map((h, i) => remoteActivityEntry(otherAgent, h, i, 1000 + i));
+
+    const mockNetworkService = {
+      mustGetAgentActivitySync: vi.fn().mockReturnValue({
+        Activity: { activity: toWireOrder(ascending), warrants: [] },
+      }),
+    };
+    setNetworkService(mockNetworkService as any);
+
+    const input = {
+      author: otherAgent,
+      chain_filter: {
+        chain_top: hashes[2],
+        limit_conditions: { Take: 2 },
+      },
+    };
+
+    const { ptr, len } = serializeToWasm(instance, input);
+    const resultI64 = mustGetAgentActivity(hostContext, ptr, len);
+    const resultPtr = Number(resultI64 >> 32n);
+    const resultLen = Number(resultI64 & 0xffffffffn);
+    const result = deserializeFromWasm(instance, resultPtr, resultLen);
+
+    // Matches what the self path's "Take(n) truncates self's chain" test
+    // produces for the equivalent chain/filter: the last 2 of 3 actions.
+    expect(result.Ok).toHaveLength(2);
+    const returnedHashes = result.Ok.map((a: any) => a.action.hashed.hash);
+    expect(returnedHashes).toContainEqual(hashes[1]);
+    expect(returnedHashes).toContainEqual(hashes[2]);
+    expect(returnedHashes).not.toContainEqual(hashes[0]);
+  });
+
+  it("UntilHash found on the remote path narrows to the named action, matching the self path", async () => {
+    const otherAgent = await fakeAgentPubKey();
+    const hashes = [await fakeActionHash(), await fakeActionHash(), await fakeActionHash()];
+    const ascending = hashes.map((h, i) => remoteActivityEntry(otherAgent, h, i, 1000 + i));
+
+    const mockNetworkService = {
+      mustGetAgentActivitySync: vi.fn().mockReturnValue({
+        Activity: { activity: toWireOrder(ascending), warrants: [] },
+      }),
+    };
+    setNetworkService(mockNetworkService as any);
+
+    const input = {
+      author: otherAgent,
+      chain_filter: {
+        chain_top: hashes[2],
+        limit_conditions: { UntilHash: hashes[1] },
+      },
+    };
+
+    const { ptr, len } = serializeToWasm(instance, input);
+    const resultI64 = mustGetAgentActivity(hostContext, ptr, len);
+    const resultPtr = Number(resultI64 >> 32n);
+    const resultLen = Number(resultI64 & 0xffffffffn);
+    const result = deserializeFromWasm(instance, resultPtr, resultLen);
+
+    // Includes hashes[1] and hashes[2], excludes hashes[0] - same as the
+    // self path's "UntilHash on self walks back to the named action" test.
+    expect(result.Ok).toHaveLength(2);
+    const returnedHashes = result.Ok.map((a: any) => a.action.hashed.hash);
+    expect(returnedHashes).toContainEqual(hashes[1]);
+    expect(returnedHashes).toContainEqual(hashes[2]);
+    expect(returnedHashes).not.toContainEqual(hashes[0]);
+  });
+
+  it("UntilHash missing from the remote ToGenesis window short-circuits in validation context", async () => {
+    // Structural gap (documented in must_get_agent_activity.ts's header
+    // comment): the remote path cannot distinguish "genuinely missing"
+    // from "after chain_top" the way self can (no data past chain_top is
+    // ever fetched), so this always resolves as UntilHashMissing /
+    // UnresolvedDependencies rather than the hard AfterChainHead error.
+    const otherAgent = await fakeAgentPubKey();
+    const hashes = [await fakeActionHash(), await fakeActionHash(), await fakeActionHash()];
+    const missingHash = await fakeActionHash();
+    const ascending = hashes.map((h, i) => remoteActivityEntry(otherAgent, h, i, 1000 + i));
+
+    const mockNetworkService = {
+      mustGetAgentActivitySync: vi.fn().mockReturnValue({
+        Activity: { activity: toWireOrder(ascending), warrants: [] },
+      }),
+    };
+    setNetworkService(mockNetworkService as any);
+
+    const validationContext: CallContext = { ...callContext, isValidationContext: true };
+    const validationHostContext: HostFunctionContext = { instance, callContext: validationContext };
+
+    const input = {
+      author: otherAgent,
+      chain_filter: {
+        chain_top: hashes[2],
+        limit_conditions: { UntilHash: missingHash },
+      },
+    };
+
+    const { ptr, len } = serializeToWasm(instance, input);
+    try {
+      mustGetAgentActivity(validationHostContext, ptr, len);
+      expect.fail("Should have thrown");
+    } catch (error: any) {
+      expect(error.name).toBe("UnresolvedDependenciesError");
+      expect(error.dependencies.AgentActivity).toBeDefined();
+      expect(error.dependencies.AgentActivity[0]).toEqual(otherAgent);
+    }
+  });
+
+  it("UntilHash missing from the remote ToGenesis window is a HostFnError in coordinator context", async () => {
+    const otherAgent = await fakeAgentPubKey();
+    const hashes = [await fakeActionHash(), await fakeActionHash(), await fakeActionHash()];
+    const missingHash = await fakeActionHash();
+    const ascending = hashes.map((h, i) => remoteActivityEntry(otherAgent, h, i, 1000 + i));
+
+    const mockNetworkService = {
+      mustGetAgentActivitySync: vi.fn().mockReturnValue({
+        Activity: { activity: toWireOrder(ascending), warrants: [] },
+      }),
+    };
+    setNetworkService(mockNetworkService as any);
+
+    const input = {
+      author: otherAgent,
+      chain_filter: {
+        chain_top: hashes[2],
+        limit_conditions: { UntilHash: missingHash },
+      },
+    };
+
+    const { ptr, len } = serializeToWasm(instance, input);
+    expect(() => mustGetAgentActivity(hostContext, ptr, len)).toThrow(
+      "must_get_agent_activity is missing until hash for author"
+    );
+  });
+
+  it("treats a remote ToGenesis response that doesn't actually reach genesis as IncompleteChain (validation context)", async () => {
+    const otherAgent = await fakeAgentPubKey();
+    const hashes = [await fakeActionHash(), await fakeActionHash(), await fakeActionHash()];
+    // action_seq starts at 5, not 0 - the response never reaches genesis,
+    // even though it was returned as a success `{ Activity }` variant.
+    const ascending = hashes.map((h, i) => remoteActivityEntry(otherAgent, h, 5 + i, 1000 + i));
+
+    const mockNetworkService = {
+      mustGetAgentActivitySync: vi.fn().mockReturnValue({
+        Activity: { activity: toWireOrder(ascending), warrants: [] },
+      }),
+    };
+    setNetworkService(mockNetworkService as any);
+
+    const validationContext: CallContext = { ...callContext, isValidationContext: true };
+    const validationHostContext: HostFunctionContext = { instance, callContext: validationContext };
+
+    const input = {
+      author: otherAgent,
+      chain_filter: {
+        chain_top: hashes[2],
+        limit_conditions: { Take: 2 },
+      },
+    };
+
+    const { ptr, len } = serializeToWasm(instance, input);
+    try {
+      mustGetAgentActivity(validationHostContext, ptr, len);
+      expect.fail("Should have thrown");
+    } catch (error: any) {
+      expect(error.name).toBe("UnresolvedDependenciesError");
+      expect(error.dependencies.AgentActivity).toBeDefined();
+    }
+  });
+
+  it("treats a remote ToGenesis response that doesn't actually reach genesis as IncompleteChain (coordinator context)", async () => {
+    const otherAgent = await fakeAgentPubKey();
+    const hashes = [await fakeActionHash(), await fakeActionHash(), await fakeActionHash()];
+    const ascending = hashes.map((h, i) => remoteActivityEntry(otherAgent, h, 5 + i, 1000 + i));
+
+    const mockNetworkService = {
+      mustGetAgentActivitySync: vi.fn().mockReturnValue({
+        Activity: { activity: toWireOrder(ascending), warrants: [] },
+      }),
+    };
+    setNetworkService(mockNetworkService as any);
+
+    const input = {
+      author: otherAgent,
+      chain_filter: {
+        chain_top: hashes[2],
+        limit_conditions: { Take: 2 },
+      },
+    };
+
+    const { ptr, len } = serializeToWasm(instance, input);
+    expect(() => mustGetAgentActivity(hostContext, ptr, len)).toThrow(
+      "must_get_agent_activity chain is incomplete for author"
     );
   });
 });
