@@ -56,7 +56,7 @@
 | 16 | ✅ | E2E Debugging Automation (Playwright infrastructure) |
 | 17 | ✅ | h2hc-linker 0.6.1 Integration (core complete, see notes) |
 | 18 | ✅ | Zome Call Serialization |
-| 19 | ✅ | Mewsfeed E2E (merged; blocked upstream on kitsune2 timeout) |
+| 19 | ✅ | Mewsfeed E2E (passing on 0.7 as of Step 31; see 31_COMPLETION follow-up (f) for a rare load-sensitive transport stall) |
 | 20 | ✅ | Validation Host Functions & Validate Callback |
 | 21 | ✅ | Firefox Compatibility Plan (plan doc only) |
 | 22 | ✅ | Migration to holo-host GitHub Org + Rename |

@@ -28,6 +28,8 @@ import {
   waitForHashtagResult,
   callZome,
   MEWSFEED_UI_URL,
+  completeJoiningFlow,
+  inviteCodeFor,
   type AgentContext,
 } from './fixtures';
 
@@ -63,6 +65,21 @@ test.describe('cross-browser mewsfeed e2e (Chrome + Firefox)', () => {
     await waitForExtensionReady(alice.page, 60000);
     console.log('[test] Waiting for extension ready on bob (firefox)...');
     await waitForExtensionReady(bob.page, 60000);
+
+    // --- Complete the joining-service invite-code flow ---
+    // Same step mewsfeed.test.ts performs: when the env has a joining service,
+    // the mewsfeed UI renders an invite-code form that blocks hApp install
+    // until claims are submitted. Without this both agents sit at the dialog
+    // forever and every later assertion fails for the wrong reason.
+    const aliceCode = inviteCodeFor('alice');
+    const bobCode = inviteCodeFor('bob');
+    if (aliceCode && bobCode) {
+      console.log('[test] Completing joining flow (invite code)...');
+      await completeJoiningFlow(alice.page, aliceCode);
+      await completeJoiningFlow(bob.page, bobCode);
+    } else {
+      console.log('[test] No joining service configured — skipping invite code');
+    }
 
     // Auto-click Retry buttons from the connectWithJoiningUI overlay.
     // On Firefox, the event page may be suspended, causing holochain.connect()
