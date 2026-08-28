@@ -40,6 +40,21 @@
             LIBCLANG_PATH = "${pkgs.llvmPackages.libclang.lib}/lib";
             RUST_SRC_PATH = pkgs.rustPlatform.rustLibSrc;
 
+            # Playwright validates browser dependencies by running `ldd`, which
+            # inside this shell is nix's and resolves against nix store paths --
+            # so it reports the host's perfectly good libX11/libstdc++/etc. as
+            # "missing" and refuses to launch Firefox. The browsers themselves
+            # load the system libraries fine (verified: Firefox launches with
+            # this set, and outside the nix shell with no changes at all).
+            #
+            # Do NOT "fix" this by putting nix libs on LD_LIBRARY_PATH instead:
+            # nix's libstdc++ needs a newer GLIBC than the host provides, so the
+            # browser then starts and immediately dies, and pointing
+            # LD_LIBRARY_PATH at the system libs breaks nix's own node (icu4c).
+            # The two stacks cannot be mixed process-wide; the validator is the
+            # only thing that was actually broken.
+            PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS = "1";
+
             shellHook = ''
               export PS1='\[\033[1;34m\][holonix:\w]\$\[\033[0m\] '
             '';
