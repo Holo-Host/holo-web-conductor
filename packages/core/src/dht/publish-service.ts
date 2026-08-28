@@ -317,7 +317,7 @@ export class PublishService {
     const opBase64 = this.uint8ArrayToBase64(opBytes);
 
     // Get signature from the op (already signed by action)
-    const signatureBase64 = this.uint8ArrayToBase64(op.signature);
+    const signatureBase64 = this.uint8ArrayToBase64(op.signedAction.signature);
 
     return {
       op_data: opBase64,

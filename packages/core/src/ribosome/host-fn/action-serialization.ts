@@ -1,136 +1,170 @@
 /**
  * Action Serialization Utilities
  *
- * Converts internal action representation to Holochain-compatible format
- * with internally tagged enums and snake_case field names.
+ * Converts the internal storage-format action (`StorageAction` from
+ * `../../storage/types` - flat, camelCase, string-literal `actionType`) into
+ * the Holochain wire format that WASM guest code (HDK) expects to
+ * deserialize: Holochain 0.7's `{ header, data }` split, with `data`
+ * internally tagged (`{"type": "Create", ...fields}`) and no `weight` field
+ * anywhere.
+ *
+ * Reuses the `build*Action` constructors and `orderedHeader`/`orderedData`
+ * helpers from `../../types/holochain-serialization` (the same ones used to
+ * build and sign source-chain actions) rather than re-deriving the wire
+ * shape here - there is exactly one place that knows the 0.7 field order.
  */
 
-import { ActionType, type Action as HolochainAction, hashFrom32AndType, HoloHashType } from '@holochain/client';
-import type { Action as StorageAction } from '../../storage/types';
-
-// We use HolochainAction as the return type to satisfy external consumers,
-// but our implementation uses ActionType enum values with optional prev_action.
-// The actual serialization format matches what Holochain expects at runtime.
+import { hashFrom32AndType, HoloHashType, type Action as HolochainAction } from '@holochain/client';
+import type { Action as StorageAction, AppEntryType } from '../../storage/types';
+import {
+  buildDnaAction,
+  buildAgentValidationPkgAction,
+  buildInitZomesCompleteAction,
+  buildCreateAction,
+  buildUpdateAction,
+  buildDeleteAction,
+  buildCreateLinkAction,
+  buildDeleteLinkAction,
+  buildAppEntryType,
+  orderedHeader,
+  orderedData,
+  type EntryType,
+} from '../../types/holochain-serialization';
 
 /**
- * Convert action to Holochain format with internally tagged enum
+ * Convert a 32-byte raw hash to its 39-byte prefixed form; a hash that is
+ * already 39 bytes is passed through unchanged.
+ */
+function toPrefixed(hash: Uint8Array, type: HoloHashType): Uint8Array {
+  return hash.length === 39 ? hash : hashFrom32AndType(hash.slice(0, 32), type);
+}
+
+/**
+ * Convert the storage-format `AppEntryType | null` into the wire-format
+ * `EntryType` ("AgentPubKey" for the null/agent-entry case, `{ App: {...} }`
+ * for app entries).
+ */
+function toWireEntryType(entryType: AppEntryType | null): EntryType {
+  return entryType
+    ? buildAppEntryType({
+        entry_index: entryType.entry_index,
+        zome_index: entryType.zome_id,
+        visibility: 'Public',
+      })
+    : 'AgentPubKey';
+}
+
+/**
+ * Convert a storage-format action to the Holochain 0.7 wire format
+ * (`{ header, data }`, `data` internally tagged, no `weight` field).
  *
- * Holochain uses #[serde(tag = "type")] which produces:
- * { "type": "Create", author, timestamp, ... } with fields flattened
- *
- * Also converts:
- * - BigInt timestamps to Number for MessagePack
- * - 32-byte author to 39-byte prefixed AgentPubKey
- * - Omits null fields like prev_action (Holochain expects Option<T> to be omitted when None)
+ * The result's field order matches what `serializeAction` would produce for
+ * the equivalent `SerializableAction` (via the shared `orderedHeader`/
+ * `orderedData` helpers), which matters because callers msgpack-encode this
+ * object directly (see `serializeResult` call sites) rather than re-encoding
+ * through `serializeAction`.
  */
 export function toHolochainAction(act: StorageAction): HolochainAction {
-  // Implementation builds objects matching Holochain's wire format.
-  // TypeScript type assertions used because @holochain/client types don't perfectly
-  // match serialization format (e.g., prev_action is optional in wire format but required in types).
-  // Convert 32-byte agentPubKey to 39-byte prefixed version using @holochain/client utility
-  const authorPrefixed = act.author.length === 39
-    ? act.author
-    : hashFrom32AndType(act.author.slice(0, 32), HoloHashType.Agent);
+  const authorPrefixed = toPrefixed(act.author, HoloHashType.Agent);
 
-  // Build common fields (NOTE: prev_action is optional, omit if null)
-  const common = {
-    author: authorPrefixed,
-    timestamp: Number(act.timestamp),
-    action_seq: act.actionSeq,
-    ...(act.prevActionHash && { prev_action: act.prevActionHash }),
-  };
-
-  // Build type-specific action based on actionType
-  // Cast to unknown first then to HolochainAction because the @holochain/client
-  // types don't exactly match our wire format (optional prev_action, etc.)
-  switch (act.actionType) {
-    case 'Dna': {
-      // Convert 32-byte raw DNA hash to 39-byte prefixed DnaHash using @holochain/client utility
-      const dnaHashPrefixed = act.dnaHash.length === 39
-        ? act.dnaHash
-        : hashFrom32AndType(act.dnaHash.slice(0, 32), HoloHashType.Dna);
-
-      // Note: Dna action does NOT have action_seq or prev_action fields
-      // (they are implicitly 0 and None respectively)
-      return {
-        type: ActionType.Dna,
-        author: authorPrefixed,
-        timestamp: Number(act.timestamp),
-        hash: dnaHashPrefixed,
-      } as unknown as HolochainAction;
-    }
-
-    case 'AgentValidationPkg':
-      return {
-        type: ActionType.AgentValidationPkg,
-        ...common,
-        ...(act.membraneProof && { membrane_proof: act.membraneProof }),
-      } as unknown as HolochainAction;
-
-    case 'InitZomesComplete':
-      return {
-        type: ActionType.InitZomesComplete,
-        ...common,
-      } as unknown as HolochainAction;
-
-    case 'Create':
-      return {
-        type: ActionType.Create,
-        ...common,
-        entry_type: act.entryType
-          ? { App: { entry_index: act.entryType.entry_index, zome_index: act.entryType.zome_id, visibility: "Public" as const } }
-          : "AgentPubKey" as const,
-        entry_hash: act.entryHash,
-        weight: { bucket_id: 0, units: 0, rate_bytes: 0 },
-      } as unknown as HolochainAction;
-
-    case 'Update':
-      return {
-        type: ActionType.Update,
-        ...common,
-        entry_type: act.entryType
-          ? { App: { entry_index: act.entryType.entry_index, zome_index: act.entryType.zome_id, visibility: "Public" as const } }
-          : "AgentPubKey" as const,
-        entry_hash: act.entryHash,
-        weight: { bucket_id: 0, units: 0, rate_bytes: 0 },
-        original_action_address: act.originalActionHash,
-        original_entry_address: act.originalEntryHash,
-      } as unknown as HolochainAction;
-
-    case 'Delete':
-      // Delete uses RateWeight (2 fields: bucket_id, units)
-      // NOT EntryRateWeight which has rate_bytes
-      return {
-        type: ActionType.Delete,
-        ...common,
-        deletes_address: act.deletesActionHash,
-        deletes_entry_address: act.deletesEntryHash,
-        weight: { bucket_id: 0, units: 0 },
-      } as unknown as HolochainAction;
-
-    case 'CreateLink':
-      // CreateLink uses RateWeight (2 fields: bucket_id, units)
-      // NOT EntryRateWeight which has rate_bytes
-      return {
-        type: ActionType.CreateLink,
-        ...common,
-        base_address: act.baseAddress,
-        target_address: act.targetAddress,
-        zome_index: act.zomeIndex,
-        link_type: act.linkType,
-        tag: act.tag,
-        weight: { bucket_id: 0, units: 0 },
-      } as unknown as HolochainAction;
-
-    case 'DeleteLink':
-      return {
-        type: ActionType.DeleteLink,
-        ...common,
-        link_add_address: act.linkAddAddress,
-        base_address: act.baseAddress,
-      } as unknown as HolochainAction;
-
-    default:
-      throw new Error(`Unknown action type: ${(act as any).actionType}`);
+  // Dna has no action_seq/prev_action on the wire - handle it separately.
+  if (act.actionType === 'Dna') {
+    const built = buildDnaAction({
+      author: authorPrefixed,
+      timestamp: Number(act.timestamp),
+      dna_hash: toPrefixed(act.dnaHash, HoloHashType.Dna),
+    });
+    return {
+      header: orderedHeader(built.header),
+      data: orderedData(built.data),
+    } as unknown as HolochainAction;
   }
+
+  // Every other variant has action_seq and a non-null prev_action (only the
+  // genesis Dna action lacks a predecessor).
+  const prevAction = act.prevActionHash!;
+
+  const built = (() => {
+    switch (act.actionType) {
+      case 'AgentValidationPkg':
+        return buildAgentValidationPkgAction({
+          author: authorPrefixed,
+          timestamp: Number(act.timestamp),
+          action_seq: act.actionSeq,
+          prev_action: prevAction,
+          membrane_proof: act.membraneProof,
+        });
+
+      case 'InitZomesComplete':
+        return buildInitZomesCompleteAction({
+          author: authorPrefixed,
+          timestamp: Number(act.timestamp),
+          action_seq: act.actionSeq,
+          prev_action: prevAction,
+        });
+
+      case 'Create':
+        return buildCreateAction({
+          author: authorPrefixed,
+          timestamp: Number(act.timestamp),
+          action_seq: act.actionSeq,
+          prev_action: prevAction,
+          entry_type: toWireEntryType(act.entryType),
+          entry_hash: act.entryHash,
+        });
+
+      case 'Update':
+        return buildUpdateAction({
+          author: authorPrefixed,
+          timestamp: Number(act.timestamp),
+          action_seq: act.actionSeq,
+          prev_action: prevAction,
+          original_action_address: act.originalActionHash,
+          original_entry_address: act.originalEntryHash,
+          entry_type: toWireEntryType(act.entryType),
+          entry_hash: act.entryHash,
+        });
+
+      case 'Delete':
+        return buildDeleteAction({
+          author: authorPrefixed,
+          timestamp: Number(act.timestamp),
+          action_seq: act.actionSeq,
+          prev_action: prevAction,
+          deletes_address: act.deletesActionHash,
+          deletes_entry_address: act.deletesEntryHash,
+        });
+
+      case 'CreateLink':
+        return buildCreateLinkAction({
+          author: authorPrefixed,
+          timestamp: Number(act.timestamp),
+          action_seq: act.actionSeq,
+          prev_action: prevAction,
+          base_address: act.baseAddress,
+          target_address: act.targetAddress,
+          zome_index: act.zomeIndex,
+          link_type: act.linkType,
+          tag: act.tag,
+        });
+
+      case 'DeleteLink':
+        return buildDeleteLinkAction({
+          author: authorPrefixed,
+          timestamp: Number(act.timestamp),
+          action_seq: act.actionSeq,
+          prev_action: prevAction,
+          base_address: act.baseAddress,
+          link_add_address: act.linkAddAddress,
+        });
+
+      default:
+        throw new Error(`Unknown action type: ${(act as { actionType: string }).actionType}`);
+    }
+  })();
+
+  return {
+    header: orderedHeader(built.header),
+    data: orderedData(built.data),
+  } as unknown as HolochainAction;
 }

@@ -82,7 +82,6 @@ export const update: HostFunctionImpl = (context, inputPtr, inputLen) => {
     original_entry_address: originalEntryHash,
     entry_type: serializableEntryType,
     entry_hash: entryHash,
-    weight: { bucket_id: 0, units: 0, rate_bytes: 0 },
   });
 
   // Serialize action for both hashing and signing (same bytes)

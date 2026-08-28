@@ -122,7 +122,6 @@ describe("get_links_details", () => {
       prev_action: prevAction,
       signature,
       action_seq: 5,
-      weight: { bucket_id: 0, units: 0 },
     };
 
     const mockCascade = await getMockCascade();
@@ -151,15 +150,17 @@ describe("get_links_details", () => {
     const [createAction, deletes] = linkDetails[0];
     expect(deletes).toEqual([]);
 
-    // Verify the action structure
+    // Verify the action structure (Holochain 0.7 splits Action into
+    // { header, data }: header carries author/timestamp/action_seq/prev_action,
+    // data carries the internally-tagged per-variant payload).
     const action = createAction.hashed.content;
-    expect(action.type).toBe("CreateLink");
-    expect(action.prev_action).toEqual(prevAction);
-    expect(action.action_seq).toBe(5);
-    expect(action.base_address).toEqual(baseAddress);
-    expect(action.target_address).toEqual(targetAddress);
-    expect(action.link_type).toBe(3);
-    expect(action.tag).toEqual(new Uint8Array([1, 2, 3]));
+    expect(action.data.type).toBe("CreateLink");
+    expect(action.header.prev_action).toEqual(prevAction);
+    expect(action.header.action_seq).toBe(5);
+    expect(action.data.base_address).toEqual(baseAddress);
+    expect(action.data.target_address).toEqual(targetAddress);
+    expect(action.data.link_type).toBe(3);
+    expect(action.data.tag).toEqual(new Uint8Array([1, 2, 3]));
 
     // Verify hash and signature
     expect(createAction.hashed.hash).toEqual(createLinkHash);
@@ -206,25 +207,26 @@ describe("get_links_details", () => {
     const action = createAction.hashed.content;
 
     // prev_action should exist (zero-filled fallback) — this is what was missing before
-    expect(action.prev_action).toBeDefined();
-    expect(action.prev_action.length).toBe(39);
+    expect(action.header.prev_action).toBeDefined();
+    expect(action.header.prev_action.length).toBe(39);
 
     // signature should be zero-filled fallback
     expect(createAction.signature).toBeDefined();
     expect(createAction.signature.length).toBe(64);
 
-    // All 11 required CreateLink fields must be present
-    expect(action.type).toBe("CreateLink");
-    expect(action.author).toBeDefined();
-    expect(action.timestamp).toBeDefined();
-    expect(action.action_seq).toBeDefined();
-    expect(action.prev_action).toBeDefined();
-    expect(action.base_address).toBeDefined();
-    expect(action.target_address).toBeDefined();
-    expect(action.zome_index).toBeDefined();
-    expect(action.link_type).toBeDefined();
-    expect(action.tag).toBeDefined();
-    expect(action.weight).toBeDefined();
+    // All required CreateLink fields must be present (Holochain 0.7 splits
+    // Action into header/data; there is no `weight` field - removed from
+    // the wire format entirely).
+    expect(action.data.type).toBe("CreateLink");
+    expect(action.header.author).toBeDefined();
+    expect(action.header.timestamp).toBeDefined();
+    expect(action.header.action_seq).toBeDefined();
+    expect(action.header.prev_action).toBeDefined();
+    expect(action.data.base_address).toBeDefined();
+    expect(action.data.target_address).toBeDefined();
+    expect(action.data.zome_index).toBeDefined();
+    expect(action.data.link_type).toBeDefined();
+    expect(action.data.tag).toBeDefined();
   });
 });
 
@@ -299,7 +301,6 @@ describe("get_links_details - cache interaction", () => {
       prev_action: await fakeActionHash(),
       signature: new Uint8Array(64).fill(1),
       action_seq: 3,
-      weight: { bucket_id: 0, units: 0 },
     };
 
     // Cascade returns this link as live (from network)
@@ -321,7 +322,7 @@ describe("get_links_details - cache interaction", () => {
     const [createAction, deletes] = linkDetails[0];
     expect(createAction.hashed.hash).toEqual(createLinkHash);
     expect(deletes).toHaveLength(1);
-    expect(deletes[0].hashed.content.type).toBe("DeleteLink");
+    expect(deletes[0].hashed.content.data.type).toBe("DeleteLink");
     expect(deletes[0].hashed.hash).toEqual(deleteHash);
   });
 
@@ -342,7 +343,6 @@ describe("get_links_details - cache interaction", () => {
       prev_action: await fakeActionHash(),
       signature: new Uint8Array(64).fill(1),
       action_seq: 1,
-      weight: { bucket_id: 0, units: 0 },
     };
 
     // linkB: deleted network-wide (no longer returned by cascade),
@@ -361,7 +361,6 @@ describe("get_links_details - cache interaction", () => {
       prev_action: await fakeActionHash(),
       signature: new Uint8Array(64).fill(2),
       action_seq: 0,
-      weight: { bucket_id: 0, units: 0 },
     };
 
     // Cascade returns only linkA (linkB was deleted remotely)
@@ -414,7 +413,6 @@ describe("get_links_details - cache interaction", () => {
       prev_action: await fakeActionHash(),
       signature: new Uint8Array(64).fill(1),
       action_seq: 1,
-      weight: { bucket_id: 0, units: 0 },
     };
 
     // linkB: only in cache (deleted from network)
@@ -431,7 +429,6 @@ describe("get_links_details - cache interaction", () => {
       prev_action: await fakeActionHash(),
       signature: new Uint8Array(64).fill(2),
       action_seq: 0,
-      weight: { bucket_id: 0, units: 0 },
     };
 
     const mockCascade = await getMockCascade();

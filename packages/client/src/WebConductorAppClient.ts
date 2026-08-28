@@ -41,7 +41,7 @@ import {
   type EnableCloneCellResponse,
   type DisableCloneCellRequest,
   type DisableCloneCellResponse,
-  type AppDumpNetworkStatsResponse,
+  type DumpNetworkStatsResponse,
   type DumpNetworkMetricsRequest,
   type DumpNetworkMetricsResponse,
   type Signal,
@@ -292,9 +292,9 @@ export class WebConductorAppClient implements AppClient {
   private async joinAndInstall(holochain: HolochainAPI): Promise<void> {
     await this.joinAndConfigure(holochain);
 
-    // Build membrane proofs: map DnaHash keys to role names
+    // Build membrane proofs from the provision's per-role data
     const membraneProofs = this.connectionConfig.membraneProofs
-      ?? this.decodeMembraneProofs(this._lastProvision!.membrane_proofs);
+      ?? this.decodeMembraneProofs(this._lastProvision!.roles);
 
     // Fetch and install the hApp bundle
     const bundleUrl = this._lastProvision!.happ_bundle_url
@@ -397,7 +397,7 @@ export class WebConductorAppClient implements AppClient {
       }
     }
 
-    // Store provision for callers that need it (joinAndInstall uses membrane_proofs)
+    // Store provision for callers that need it (joinAndInstall uses provision.roles)
     this._lastProvision = provision;
 
     // Configure linker from provision, falling back to config linkerUrl
@@ -536,21 +536,23 @@ export class WebConductorAppClient implements AppClient {
   }
 
   /**
-   * Decode base64-encoded membrane proofs from the joining service response.
-   * The joining service returns Record<DnaHash, base64-string> keyed by DnaHash.
-   * We decode the values to Uint8Array. The keys stay as DnaHash strings — the
-   * extension maps them to role names internally.
+   * Decode base64-encoded membrane proofs from the joining service's
+   * per-role provision data. The joining service returns
+   * Record<RoleName, RoleProvision> where each role optionally carries a
+   * base64 membrane_proof; we decode those to Uint8Array, keyed by role name.
    */
   private decodeMembraneProofs(
-    proofs?: Record<string, string>,
+    roles?: JoinProvision['roles'],
   ): Record<string, Uint8Array> | undefined {
-    if (!proofs) return undefined;
+    if (!roles) return undefined;
 
     const decoded: Record<string, Uint8Array> = {};
-    for (const [key, value] of Object.entries(proofs)) {
-      decoded[key] = base64ToUint8Array(value);
+    for (const [roleName, role] of Object.entries(roles)) {
+      if (role.membrane_proof) {
+        decoded[roleName] = base64ToUint8Array(role.membrane_proof);
+      }
     }
-    return decoded;
+    return Object.keys(decoded).length > 0 ? decoded : undefined;
   }
 
   private async fetchHappBundle(bundleUrl?: string): Promise<Uint8Array> {
@@ -884,9 +886,9 @@ export class WebConductorAppClient implements AppClient {
 
   // --- Stub implementations for methods not supported by Web Conductor ---
 
-  async dumpNetworkStats(): Promise<AppDumpNetworkStatsResponse> {
+  async dumpNetworkStats(): Promise<DumpNetworkStatsResponse> {
     log.warn('dumpNetworkStats not supported in Web Conductor mode');
-    return { peer_urls: [], connections: [] } as unknown as AppDumpNetworkStatsResponse;
+    return { peer_urls: [], connections: [] } as unknown as DumpNetworkStatsResponse;
   }
 
   async dumpNetworkMetrics(

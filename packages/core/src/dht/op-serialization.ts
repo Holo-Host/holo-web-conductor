@@ -1,107 +1,147 @@
 /**
- * Op Serialization for Linker
+ * Op Serialization for Linker (Holochain 0.7)
  *
- * This module handles converting TypeScript ChainOps to the format expected
- * by the Rust linker (holochain_serialized_bytes).
+ * Converts a TypeScript `ChainOp` (see `dht-op-types.ts`) into the exact
+ * msgpack bytes Rust's `holochain_serialized_bytes::encode` produces for a
+ * `DhtOp::ChainOp(Box<ChainOp>)`, so the h2hc-linker can decode it without
+ * any special-casing on the TS side.
  *
- * CRITICAL: Different ChainOp variants expect different action formats:
- * - Variants taking Action enum (with "type" field): StoreRecord, StoreEntry,
- *   RegisterAgentActivity, RegisterUpdatedContent, RegisterUpdatedRecord
- * - Variants taking raw struct (no "type" field): RegisterDeletedBy,
- *   RegisterDeletedEntryAction, RegisterAddLink, RegisterRemoveLink
+ * Byte-level ground truth (verified against Task 3's Rust fixtures,
+ * `.superpowers/sdd/31_PLAN/task-3-report.md`, by decoding the base64 with
+ * `@msgpack/msgpack`):
+ *
+ * - The outer shape is `{ ChainOp: { <VariantName>: <payload> } }`.
+ * - For the five single-field variants (`AgentActivity`, `DeleteEntry`,
+ *   `DeleteRecord`, `CreateLink`, `DeleteLink`) the payload is the
+ *   `SignedAction` map *directly* - serde collapses the 1-tuple, so it is
+ *   NOT wrapped in a 1-element array. Confirmed: the decoded
+ *   `AgentActivity` fixture is `{ ChainOp: { AgentActivity: { data,
+ *   signature } } }`, not `{ AgentActivity: [{ data, signature }] }`.
+ * - For the four entry-bearing variants (`CreateRecord`, `CreateEntry`,
+ *   `UpdateEntry`, `UpdateRecord`) the payload is a 2-element array
+ *   `[signedActionMap, opEntry]`. Confirmed: the decoded `CreateRecord`
+ *   fixture is `{ ChainOp: { CreateRecord: [{ data, signature }, { Present:
+ *   {...} }] } }`.
+ * - `SignedAction` serializes as `{ data: <action>, signature: <bytes> }`
+ *   (field order `data` then `signature`, matching the decoded fixtures).
+ * - The action inside `data` is `{ header: {...}, data: { type, ... } }`
+ *   with field order pinned by `../types/holochain-serialization.ts`
+ *   (Task 9) - reused here via its exported `orderedHeader`/`orderedData`
+ *   rather than reimplemented, so any upstream `Action` object (whatever
+ *   its own JS property insertion order happens to be) always serializes
+ *   byte-identically to Rust's derive-generated order.
+ * - `OpEntry::Present(entry)` serializes as `{ Present: entry }` (a
+ *   newtype-variant map - already `dht-op-types.ts`'s in-memory shape, so
+ *   it round-trips unchanged). `OpEntry::Hidden`/`OpEntry::ActionOnly` are
+ *   *unit* variants of a plain (no `#[serde]` attributes) Rust enum, and
+ *   serde's default externally-tagged representation serializes a unit
+ *   variant as a bare string, not a `{ Variant: null }` map - confirmed by
+ *   reading `rmp_serde`'s `Serializer::serialize_unit_variant`
+ *   (`self.serialize_str(variant)`) at
+ *   `crates/holochain_types/src/op.rs`'s `OpEntry` (no serde attributes) and
+ *   `rmp-serde` 1.3.0's `encode.rs`. `dht-op-types.ts`'s in-memory
+ *   `{ Hidden: null }` / `{ ActionOnly: null }` shape (matching
+ *   `@holochain/client`'s `OpEntry` TS type) is therefore converted to the
+ *   bare strings `"Hidden"` / `"ActionOnly"` here, at the wire boundary,
+ *   rather than changed at the type level.
  */
 
 import { encode } from "@msgpack/msgpack";
-import type { ChainOp } from "./dht-op-types";
+import type { Action, SignedAction } from "@holochain/client";
+
+import { type ChainOp, ChainOpType, type OpEntry } from "./dht-op-types";
+
+import {
+  orderedData,
+  orderedHeader,
+  type SerializableAction,
+} from "../types/holochain-serialization";
 
 /**
- * Convert a TypeScript ChainOp to Rust's serde tuple-variant format.
+ * Re-order an `Action`'s fields into the exact `{ header, data }` shape and
+ * key order Rust's `derive(Serialize)` produces, regardless of the JS
+ * property insertion order the `Action` object happened to be built with.
  *
- * TypeScript format: { type: "StoreRecord", signature, action, entry }
- * Rust format: { StoreRecord: [signature, action, entry] }
+ * `action.data`'s cast mirrors the established client-js gap workaround
+ * (Task 9): `@holochain/client` 0.21.0's `ActionData` union omits
+ * `Create`/`Update`, so `SerializableAction["data"]` (which does cover them)
+ * can't be reached without bouncing through `unknown`.
  *
- * IMPORTANT: Different ChainOp variants expect different action formats:
- *
- * 1. Takes Action enum (INTERNALLY tagged): StoreRecord, RegisterAgentActivity,
- *    RegisterUpdatedContent, RegisterUpdatedRecord
- *    Format: { "type": "Create", author, timestamp, ... }
- *
- * 2. Takes NewEntryAction enum (EXTERNALLY tagged): StoreEntry
- *    Format: { "Create": { author, timestamp, ... } }
- *
- * 3. Takes raw struct (no type, no wrapper): RegisterDeletedBy, RegisterDeletedEntryAction,
- *    RegisterAddLink, RegisterRemoveLink
- *    Format: { author, timestamp, ... }
+ * Exported for reuse by `../hash/index.ts` (Task 13): the same ordered
+ * `Action` encoding is the hashing input for both `ActionHash` and the
+ * `ChainOpUniqueForm` a `DhtOpHash` is derived from - see Rust's
+ * `ChainOpUniqueForm` (`holochain_types::op`), whose variants all borrow the
+ * flat `&Action` unchanged.
  */
-export function convertOpToRustFormat(op: ChainOp): Record<string, unknown[]> {
+export function orderAction(action: Action): Record<string, unknown> {
+  return {
+    header: orderedHeader({
+      author: action.header.author,
+      timestamp: action.header.timestamp,
+      action_seq: action.header.action_seq,
+      prev_action: action.header.prev_action ?? null,
+    }),
+    data: orderedData(action.data as unknown as SerializableAction["data"]),
+  };
+}
+
+/** Wire form of a `SignedAction`: `{ data: <ordered action>, signature }`. */
+function signedActionToWireForm(signedAction: SignedAction): Record<string, unknown> {
+  return {
+    data: orderAction(signedAction.data),
+    signature: signedAction.signature,
+  };
+}
+
+/**
+ * Wire form of an `OpEntry`: `{ Present: entry }` unchanged, or the bare
+ * strings `"Hidden"` / `"ActionOnly"` for the unit variants - see the
+ * module-level doc comment for why the unit variants aren't maps.
+ */
+function opEntryToWireForm(opEntry: OpEntry): unknown {
+  if ("Present" in opEntry) {
+    return { Present: opEntry.Present };
+  }
+  if ("Hidden" in opEntry) {
+    return "Hidden";
+  }
+  return "ActionOnly";
+}
+
+/**
+ * Convert a `ChainOp` to the `{ <VariantName>: <payload> } }` shape nested
+ * under the outer `{ ChainOp: ... }` wrapper - see the module doc comment
+ * for the single-field-map vs. two-field-array split.
+ */
+function convertChainOpToWireForm(op: ChainOp): Record<string, unknown> {
+  const wireSignedAction = signedActionToWireForm(op.signedAction);
+
   switch (op.type) {
-    // These variants take Action enum (INTERNALLY tagged with "type" field)
-    case "StoreRecord":
-      return { StoreRecord: [op.signature, op.action, op.entry] };
+    case ChainOpType.CreateRecord:
+    case ChainOpType.CreateEntry:
+    case ChainOpType.UpdateEntry:
+    case ChainOpType.UpdateRecord:
+      return { [op.type]: [wireSignedAction, opEntryToWireForm(op.opEntry)] };
 
-    // StoreEntry takes NewEntryAction enum (EXTERNALLY tagged)
-    // Convert from { type: "Create", author, ... } to { "Create": { author, ... } }
-    case "StoreEntry":
-      return { StoreEntry: [op.signature, convertToExternallyTagged(op.action), op.entry] };
+    case ChainOpType.AgentActivity:
+    case ChainOpType.DeleteEntry:
+    case ChainOpType.DeleteRecord:
+    case ChainOpType.CreateLink:
+    case ChainOpType.DeleteLink:
+      return { [op.type]: wireSignedAction };
 
-    case "RegisterAgentActivity":
-      return { RegisterAgentActivity: [op.signature, op.action] };
-
-    case "RegisterUpdatedContent":
-      return { RegisterUpdatedContent: [op.signature, op.action, op.entry] };
-
-    case "RegisterUpdatedRecord":
-      return { RegisterUpdatedRecord: [op.signature, op.action, op.entry] };
-
-    // These variants take raw structs (no "type" field)
-    case "RegisterDeletedBy":
-      return { RegisterDeletedBy: [op.signature, stripTypeField(op.action)] };
-
-    case "RegisterDeletedEntryAction":
-      return { RegisterDeletedEntryAction: [op.signature, stripTypeField(op.action)] };
-
-    case "RegisterAddLink":
-      return { RegisterAddLink: [op.signature, stripTypeField(op.action)] };
-
-    case "RegisterRemoveLink":
-      return { RegisterRemoveLink: [op.signature, stripTypeField(op.action)] };
-
-    default:
-      throw new Error(`Unknown ChainOp type: ${(op as ChainOp).type}`);
+    default: {
+      const _exhaustiveCheck: never = op;
+      throw new Error(`Unknown ChainOp type: ${(_exhaustiveCheck as ChainOp).type}`);
+    }
   }
 }
 
 /**
- * Strip the "type" field from an action for ChainOp variants that expect raw structs.
- * Rust's serde uses internally tagged enums for Action, but some ChainOp variants
- * take the inner struct directly (CreateLink, Delete, DeleteLink) not the Action enum.
- */
-export function stripTypeField<T extends { type: string }>(action: T): Omit<T, 'type'> {
-  const { type: _type, ...rest } = action;
-  return rest as Omit<T, 'type'>;
-}
-
-/**
- * Convert an internally-tagged action to externally-tagged format.
- *
- * Rust's Action enum uses internal tagging: { "type": "Create", author, ... }
- * Rust's NewEntryAction enum uses external tagging: { "Create": { author, ... } }
- *
- * This function converts from internal to external format for StoreEntry ops.
- */
-export function convertToExternallyTagged<T extends { type: string }>(action: T): Record<string, Omit<T, 'type'>> {
-  const { type, ...rest } = action;
-  // Wrap the fields in a map keyed by the type name
-  return { [type]: rest as Omit<T, 'type'> };
-}
-
-/**
- * Serialize a ChainOp to msgpack bytes in DhtOp format for linker transmission.
- *
- * The output format is: { ChainOp: { VariantName: [signature, action, ...] } }
+ * Serialize a `ChainOp` to msgpack bytes in `DhtOp` wire format for linker
+ * transmission: `{ ChainOp: { <VariantName>: <payload> } }`.
  */
 export function serializeOpForLinker(op: ChainOp): Uint8Array {
-  const rustChainOp = convertOpToRustFormat(op);
-  const dhtOp = { ChainOp: rustChainOp };
+  const dhtOp = { ChainOp: convertChainOpToWireForm(op) };
   return new Uint8Array(encode(dhtOp));
 }

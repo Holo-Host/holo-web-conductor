@@ -437,7 +437,7 @@ describe('WebConductorAppClient', () => {
         // GET /provision
         .mockResolvedValueOnce(jsonResponse({
           linker_urls: [{ url: 'wss://linker.example.com:8090' }],
-          membrane_proofs: {},
+          roles: {},
           happ_bundle_url: 'https://example.com/test.happ',
         }))
         // Fetch hApp bundle
@@ -487,7 +487,7 @@ describe('WebConductorAppClient', () => {
         // GET /provision
         .mockResolvedValueOnce(jsonResponse({
           linker_urls: [{ url: 'wss://linker.example.com:8090' }],
-          membrane_proofs: {},
+          roles: {},
         }))
         // Fetch hApp bundle
         .mockResolvedValueOnce(happBundleResponse());
@@ -586,7 +586,7 @@ describe('WebConductorAppClient', () => {
         }, 201))
         .mockResolvedValueOnce(jsonResponse({
           linker_urls: [{ url: 'wss://linker.example.com:8090' }],
-          membrane_proofs: {},
+          roles: {},
         }))
         .mockResolvedValueOnce(happBundleResponse());
 
@@ -618,7 +618,7 @@ describe('WebConductorAppClient', () => {
         }, 201))
         .mockResolvedValueOnce(jsonResponse({
           linker_urls: [{ url: 'wss://linker.example.com:8090' }],
-          membrane_proofs: { 'uhC0kDnaHash': proofBase64 },
+          roles: { app_role: { membrane_proof: proofBase64 } },
         }))
         .mockResolvedValueOnce(happBundleResponse());
 
@@ -631,8 +631,8 @@ describe('WebConductorAppClient', () => {
 
       const installCall = (mockHolochain.installApp as ReturnType<typeof vi.fn>).mock.calls[0][0];
       expect(installCall.membraneProofs).toBeDefined();
-      expect(installCall.membraneProofs['uhC0kDnaHash']).toBeInstanceOf(Uint8Array);
-      expect(Array.from(installCall.membraneProofs['uhC0kDnaHash'])).toEqual([1, 2, 3, 4]);
+      expect(installCall.membraneProofs['app_role']).toBeInstanceOf(Uint8Array);
+      expect(Array.from(installCall.membraneProofs['app_role'])).toEqual([1, 2, 3, 4]);
     });
 
     it('skips joining service for already-installed apps and uses config linkerUrl', async () => {
@@ -683,7 +683,7 @@ describe('WebConductorAppClient', () => {
         }, 201))
         // GET /provision — no linker_urls
         .mockResolvedValueOnce(jsonResponse({
-          membrane_proofs: {},
+          roles: {},
           happ_bundle_url: 'https://example.com/test.happ',
         }))
         .mockResolvedValueOnce(happBundleResponse());
@@ -723,7 +723,7 @@ describe('WebConductorAppClient', () => {
         // GET /provision
         .mockResolvedValueOnce(jsonResponse({
           linker_urls: [{ url: 'wss://linker.example.com:8090' }],
-          membrane_proofs: {},
+          roles: {},
         }))
         // Fetch hApp bundle
         .mockResolvedValueOnce(happBundleResponse());

@@ -9,19 +9,15 @@ import { describe, it, expect } from "vitest";
 import {
   HoloHashType,
   hashFrom32AndType,
+  ActionType,
   type Action,
   type ActionHash,
   type AgentPubKey,
-  type Create,
-  type CreateLink,
-  type Delete,
-  type DeleteLink,
   type Entry,
   type EntryHash,
   type Record,
   type Signature,
   type SignedActionHashed,
-  type Update,
 } from "@holochain/client";
 
 import { ChainOpType } from "./dht-op-types";
@@ -33,7 +29,6 @@ import {
   type Op,
 } from "./validation-op";
 import type { PendingRecord } from "../ribosome/call-context";
-import type { StoredEntry } from "../storage/types";
 
 // ============================================================================
 // Test Helpers
@@ -73,78 +68,96 @@ function mockSignature(): Signature {
   return sig;
 }
 
-function mockCreateAction(): Create {
+// 0.7 splits Action into { header, data } and drops the `weight` field
+// entirely - see ../types/holochain-serialization.ts's file header comment.
+
+function mockCreateAction(): Action {
   return {
-    type: "Create",
-    author: mockAgentPubKey(1),
-    timestamp: Date.now() * 1000,
-    action_seq: 4,
-    prev_action: mockActionHash(2),
-    entry_type: {
-      App: { entry_index: 0, zome_index: 0, visibility: "Public" },
+    header: {
+      author: mockAgentPubKey(1),
+      timestamp: Date.now() * 1000,
+      action_seq: 4,
+      prev_action: mockActionHash(2),
     },
-    entry_hash: mockEntryHash(3),
-    weight: { bucket_id: 0, units: 1, rate_bytes: 100 },
-  };
-}
-
-function mockUpdateAction(): Update {
-  return {
-    type: "Update",
-    author: mockAgentPubKey(1),
-    timestamp: Date.now() * 1000,
-    action_seq: 5,
-    prev_action: mockActionHash(2),
-    original_action_address: mockActionHash(4),
-    original_entry_address: mockEntryHash(5),
-    entry_type: {
-      App: { entry_index: 0, zome_index: 0, visibility: "Public" },
+    data: {
+      type: ActionType.Create,
+      entry_type: {
+        App: { entry_index: 0, zome_index: 0, visibility: "Public" },
+      },
+      entry_hash: mockEntryHash(3),
     },
-    entry_hash: mockEntryHash(6),
-    weight: { bucket_id: 0, units: 1, rate_bytes: 100 },
-  };
+  } as unknown as Action;
 }
 
-function mockDeleteAction(): Delete {
+function mockUpdateAction(): Action {
   return {
-    type: "Delete",
-    author: mockAgentPubKey(1),
-    timestamp: Date.now() * 1000,
-    action_seq: 6,
-    prev_action: mockActionHash(2),
-    deletes_address: mockActionHash(7),
-    deletes_entry_address: mockEntryHash(8),
-    weight: { bucket_id: 0, units: 1, rate_bytes: 100 },
-  };
+    header: {
+      author: mockAgentPubKey(1),
+      timestamp: Date.now() * 1000,
+      action_seq: 5,
+      prev_action: mockActionHash(2),
+    },
+    data: {
+      type: ActionType.Update,
+      original_action_address: mockActionHash(4),
+      original_entry_address: mockEntryHash(5),
+      entry_type: {
+        App: { entry_index: 0, zome_index: 0, visibility: "Public" },
+      },
+      entry_hash: mockEntryHash(6),
+    },
+  } as unknown as Action;
 }
 
-function mockCreateLinkAction(): CreateLink {
+function mockDeleteAction(): Action {
   return {
-    type: "CreateLink",
-    author: mockAgentPubKey(1),
-    timestamp: Date.now() * 1000,
-    action_seq: 7,
-    prev_action: mockActionHash(2),
-    base_address: mockEntryHash(9),
-    target_address: mockEntryHash(10),
-    zome_index: 0,
-    link_type: 0,
-    tag: new Uint8Array([1, 2, 3]),
-    weight: { bucket_id: 0, units: 1, rate_bytes: 100 },
-  };
+    header: {
+      author: mockAgentPubKey(1),
+      timestamp: Date.now() * 1000,
+      action_seq: 6,
+      prev_action: mockActionHash(2),
+    },
+    data: {
+      type: ActionType.Delete,
+      deletes_address: mockActionHash(7),
+      deletes_entry_address: mockEntryHash(8),
+    },
+  } as unknown as Action;
 }
 
-function mockDeleteLinkAction(): DeleteLink {
+function mockCreateLinkAction(): Action {
   return {
-    type: "DeleteLink",
-    author: mockAgentPubKey(1),
-    timestamp: Date.now() * 1000,
-    action_seq: 8,
-    prev_action: mockActionHash(2),
-    base_address: mockEntryHash(11),
-    link_add_address: mockActionHash(12),
-    weight: { bucket_id: 0, units: 1, rate_bytes: 100 },
-  };
+    header: {
+      author: mockAgentPubKey(1),
+      timestamp: Date.now() * 1000,
+      action_seq: 7,
+      prev_action: mockActionHash(2),
+    },
+    data: {
+      type: ActionType.CreateLink,
+      base_address: mockEntryHash(9),
+      target_address: mockEntryHash(10),
+      zome_index: 0,
+      link_type: 0,
+      tag: new Uint8Array([1, 2, 3]),
+    },
+  } as unknown as Action;
+}
+
+function mockDeleteLinkAction(): Action {
+  return {
+    header: {
+      author: mockAgentPubKey(1),
+      timestamp: Date.now() * 1000,
+      action_seq: 8,
+      prev_action: mockActionHash(2),
+    },
+    data: {
+      type: ActionType.DeleteLink,
+      base_address: mockEntryHash(11),
+      link_add_address: mockActionHash(12),
+    },
+  } as unknown as Action;
 }
 
 function mockEntry(): Entry {
@@ -175,166 +188,156 @@ function mockRecord(action: Action, entry?: Entry): Record {
 // ============================================================================
 
 describe("buildOpFromRecord", () => {
-  it("builds StoreRecord op for Create action", () => {
+  it("builds CreateRecord op for Create action", () => {
     const action = mockCreateAction();
     const entry = mockEntry();
     const record = mockRecord(action, entry);
 
-    const op = buildOpFromRecord(record, ChainOpType.StoreRecord);
+    const op = buildOpFromRecord(record, ChainOpType.CreateRecord);
     expect(op).not.toBeNull();
-    expect("StoreRecord" in op!).toBe(true);
-    if ("StoreRecord" in op!) {
-      expect(op.StoreRecord.record).toBe(record);
+    expect("CreateRecord" in op!).toBe(true);
+    if ("CreateRecord" in op!) {
+      expect(op.CreateRecord.record).toBe(record);
     }
   });
 
-  it("builds StoreEntry op for Create action", () => {
+  it("builds CreateEntry op for Create action", () => {
     const action = mockCreateAction();
     const entry = mockEntry();
     const record = mockRecord(action, entry);
 
-    const op = buildOpFromRecord(record, ChainOpType.StoreEntry);
+    const op = buildOpFromRecord(record, ChainOpType.CreateEntry);
     expect(op).not.toBeNull();
-    expect("StoreEntry" in op!).toBe(true);
-    if ("StoreEntry" in op!) {
-      // Entry creation action should be externally tagged
-      const eca = op.StoreEntry.action.hashed.content;
-      expect("Create" in eca).toBe(true);
-      // The inner struct should NOT have a "type" field
-      if ("Create" in eca) {
-        expect((eca.Create as any).type).toBeUndefined();
-        expect(eca.Create.author).toEqual(action.author);
-      }
-      expect(op.StoreEntry.entry).toBe(entry);
+    expect("CreateEntry" in op!).toBe(true);
+    if ("CreateEntry" in op!) {
+      // 0.7: the action field is the full Action (no more externally-tagged
+      // EntryCreationAction wrapper) - see validation-op.ts's header comment.
+      const content = op.CreateEntry.action.hashed.content;
+      expect(content.data.type).toBe("Create");
+      expect(content.header.author).toEqual(action.header.author);
+      expect(op.CreateEntry.entry).toBe(entry);
     }
   });
 
-  it("builds RegisterAgentActivity op for Create action", () => {
+  it("builds AgentActivity op for Create action", () => {
     const action = mockCreateAction();
     const record = mockRecord(action);
 
-    const op = buildOpFromRecord(record, ChainOpType.RegisterAgentActivity);
+    const op = buildOpFromRecord(record, ChainOpType.AgentActivity);
     expect(op).not.toBeNull();
-    expect("RegisterAgentActivity" in op!).toBe(true);
-    if ("RegisterAgentActivity" in op!) {
-      expect(op.RegisterAgentActivity.action).toBe(record.signed_action);
-      expect(op.RegisterAgentActivity.cached_entry).toBeNull();
+    expect("AgentActivity" in op!).toBe(true);
+    if ("AgentActivity" in op!) {
+      expect(op.AgentActivity.action).toBe(record.signed_action);
+      expect(op.AgentActivity.cached_entry).toBeNull();
     }
   });
 
-  it("builds RegisterUpdate op from RegisterUpdatedContent", () => {
+  it("builds Update op from UpdateEntry", () => {
     const action = mockUpdateAction();
     const entry = mockEntry();
     const record = mockRecord(action, entry);
 
-    const op = buildOpFromRecord(record, ChainOpType.RegisterUpdatedContent);
+    const op = buildOpFromRecord(record, ChainOpType.UpdateEntry);
     expect(op).not.toBeNull();
-    expect("RegisterUpdate" in op!).toBe(true);
-    if ("RegisterUpdate" in op!) {
-      const update = op.RegisterUpdate.update.hashed.content;
-      expect((update as any).type).toBeUndefined();
-      expect((update as any).original_action_address).toEqual(
-        action.original_action_address
+    expect("Update" in op!).toBe(true);
+    if ("Update" in op!) {
+      const update = op.Update.update.hashed.content;
+      expect(update.data.type).toBe("Update");
+      expect((update.data as any).original_action_address).toEqual(
+        (action.data as any).original_action_address
       );
-      expect(op.RegisterUpdate.new_entry).toBe(entry);
+      expect(op.Update.new_entry).toBe(entry);
     }
   });
 
-  it("builds RegisterUpdate op from RegisterUpdatedRecord", () => {
+  it("builds Update op from UpdateRecord", () => {
     const action = mockUpdateAction();
     const record = mockRecord(action);
 
-    const op = buildOpFromRecord(record, ChainOpType.RegisterUpdatedRecord);
+    const op = buildOpFromRecord(record, ChainOpType.UpdateRecord);
     expect(op).not.toBeNull();
-    expect("RegisterUpdate" in op!).toBe(true);
+    expect("Update" in op!).toBe(true);
   });
 
-  it("builds RegisterDelete op from RegisterDeletedBy", () => {
+  it("builds Delete op from DeleteRecord", () => {
     const action = mockDeleteAction();
     const record = mockRecord(action);
 
-    const op = buildOpFromRecord(record, ChainOpType.RegisterDeletedBy);
+    const op = buildOpFromRecord(record, ChainOpType.DeleteRecord);
     expect(op).not.toBeNull();
-    expect("RegisterDelete" in op!).toBe(true);
-    if ("RegisterDelete" in op!) {
-      const del = op.RegisterDelete.delete.hashed.content;
-      expect((del as any).type).toBeUndefined();
-      expect((del as any).deletes_address).toEqual(action.deletes_address);
+    expect("Delete" in op!).toBe(true);
+    if ("Delete" in op!) {
+      const del = op.Delete.delete.hashed.content;
+      expect(del.data.type).toBe("Delete");
+      expect((del.data as any).deletes_address).toEqual(
+        (action.data as any).deletes_address
+      );
     }
   });
 
-  it("builds RegisterDelete op from RegisterDeletedEntryAction", () => {
+  it("builds Delete op from DeleteEntry", () => {
     const action = mockDeleteAction();
     const record = mockRecord(action);
 
-    const op = buildOpFromRecord(
-      record,
-      ChainOpType.RegisterDeletedEntryAction
-    );
+    const op = buildOpFromRecord(record, ChainOpType.DeleteEntry);
     expect(op).not.toBeNull();
-    expect("RegisterDelete" in op!).toBe(true);
+    expect("Delete" in op!).toBe(true);
   });
 
-  it("builds RegisterCreateLink op", () => {
+  it("builds CreateLink op", () => {
     const action = mockCreateLinkAction();
     const record = mockRecord(action);
 
-    const op = buildOpFromRecord(record, ChainOpType.RegisterAddLink);
+    const op = buildOpFromRecord(record, ChainOpType.CreateLink);
     expect(op).not.toBeNull();
-    expect("RegisterCreateLink" in op!).toBe(true);
-    if ("RegisterCreateLink" in op!) {
-      const cl = op.RegisterCreateLink.create_link.hashed.content;
-      expect((cl as any).type).toBeUndefined();
-      expect((cl as any).base_address).toEqual(action.base_address);
-      expect((cl as any).target_address).toEqual(action.target_address);
+    expect("CreateLink" in op!).toBe(true);
+    if ("CreateLink" in op!) {
+      const cl = op.CreateLink.create_link.hashed.content;
+      expect(cl.data.type).toBe("CreateLink");
+      expect((cl.data as any).base_address).toEqual((action.data as any).base_address);
+      expect((cl.data as any).target_address).toEqual((action.data as any).target_address);
     }
   });
 
-  it("builds RegisterDeleteLink op with resolver", () => {
+  it("builds DeleteLink op with resolver", () => {
     const action = mockDeleteLinkAction();
     const record = mockRecord(action);
 
     const originalCreateLink = mockCreateLinkAction();
-    const { type: _type, ...createLinkWithoutType } = originalCreateLink;
-    const resolver = () => createLinkWithoutType;
+    const resolver = () => originalCreateLink;
 
-    const op = buildOpFromRecord(
-      record,
-      ChainOpType.RegisterRemoveLink,
-      resolver
-    );
+    const op = buildOpFromRecord(record, ChainOpType.DeleteLink, resolver);
     expect(op).not.toBeNull();
-    expect("RegisterDeleteLink" in op!).toBe(true);
-    if ("RegisterDeleteLink" in op!) {
-      const dl = op.RegisterDeleteLink.delete_link.hashed.content;
-      expect((dl as any).type).toBeUndefined();
-      expect(op.RegisterDeleteLink.create_link).toEqual(
-        createLinkWithoutType
-      );
+    expect("DeleteLink" in op!).toBe(true);
+    if ("DeleteLink" in op!) {
+      const dl = op.DeleteLink.delete_link.hashed.content;
+      expect(dl.data.type).toBe("DeleteLink");
+      // 0.7: create_link carries the full Action, not a stripped struct.
+      expect(op.DeleteLink.create_link).toBe(originalCreateLink);
     }
   });
 
-  it("returns null for RegisterRemoveLink without resolver", () => {
+  it("returns null for DeleteLink without resolver", () => {
     const action = mockDeleteLinkAction();
     const record = mockRecord(action);
 
-    const op = buildOpFromRecord(record, ChainOpType.RegisterRemoveLink);
+    const op = buildOpFromRecord(record, ChainOpType.DeleteLink);
     expect(op).toBeNull();
   });
 
-  it("returns null for StoreEntry when action is not an entry action", () => {
+  it("returns null for CreateEntry when action is not an entry action", () => {
     const action = mockDeleteAction();
     const record = mockRecord(action);
 
-    const op = buildOpFromRecord(record, ChainOpType.StoreEntry);
+    const op = buildOpFromRecord(record, ChainOpType.CreateEntry);
     expect(op).toBeNull();
   });
 
-  it("returns null for RegisterUpdatedContent when action is not Update", () => {
+  it("returns null for UpdateEntry when action is not Update", () => {
     const action = mockCreateAction();
     const record = mockRecord(action);
 
-    const op = buildOpFromRecord(record, ChainOpType.RegisterUpdatedContent);
+    const op = buildOpFromRecord(record, ChainOpType.UpdateEntry);
     expect(op).toBeNull();
   });
 });
@@ -344,7 +347,7 @@ describe("buildOpFromRecord", () => {
 // ============================================================================
 
 describe("recordToOps", () => {
-  it("creates StoreRecord + StoreEntry + RegisterAgentActivity for Create", () => {
+  it("creates CreateRecord + CreateEntry + AgentActivity for Create", () => {
     const action = mockCreateAction();
     const entry = mockEntry();
     const record = mockRecord(action, entry);
@@ -352,13 +355,13 @@ describe("recordToOps", () => {
     const ops = recordToOps(record);
     const variants = ops.map(getOpVariant);
 
-    expect(variants).toContain("StoreRecord");
-    expect(variants).toContain("StoreEntry");
-    expect(variants).toContain("RegisterAgentActivity");
+    expect(variants).toContain("CreateRecord");
+    expect(variants).toContain("CreateEntry");
+    expect(variants).toContain("AgentActivity");
     expect(ops).toHaveLength(3);
   });
 
-  it("creates 5 ops for Update (StoreRecord + StoreEntry + RegisterAgentActivity + 2x RegisterUpdate)", () => {
+  it("creates 5 ops for Update (CreateRecord + CreateEntry + AgentActivity + 2x Update)", () => {
     const action = mockUpdateAction();
     const entry = mockEntry();
     const record = mockRecord(action, entry);
@@ -366,69 +369,68 @@ describe("recordToOps", () => {
     const ops = recordToOps(record);
     const variants = ops.map(getOpVariant);
 
-    expect(variants).toContain("StoreRecord");
-    expect(variants).toContain("StoreEntry");
-    expect(variants).toContain("RegisterAgentActivity");
-    // Both RegisterUpdatedContent and RegisterUpdatedRecord map to RegisterUpdate
-    expect(variants.filter((v) => v === "RegisterUpdate")).toHaveLength(2);
+    expect(variants).toContain("CreateRecord");
+    expect(variants).toContain("CreateEntry");
+    expect(variants).toContain("AgentActivity");
+    // Both UpdateEntry and UpdateRecord ChainOpTypes map to Op::Update
+    expect(variants.filter((v) => v === "Update")).toHaveLength(2);
     expect(ops).toHaveLength(5);
   });
 
-  it("creates RegisterDelete ops for Delete", () => {
+  it("creates Delete ops for Delete", () => {
     const action = mockDeleteAction();
     const record = mockRecord(action);
 
     const ops = recordToOps(record);
     const variants = ops.map(getOpVariant);
 
-    expect(variants).toContain("StoreRecord");
-    expect(variants).toContain("RegisterAgentActivity");
-    // Both RegisterDeletedBy and RegisterDeletedEntryAction map to RegisterDelete
-    expect(variants.filter((v) => v === "RegisterDelete")).toHaveLength(2);
+    expect(variants).toContain("CreateRecord");
+    expect(variants).toContain("AgentActivity");
+    // Both DeleteRecord and DeleteEntry ChainOpTypes map to Op::Delete
+    expect(variants.filter((v) => v === "Delete")).toHaveLength(2);
     expect(ops).toHaveLength(4);
   });
 
-  it("creates RegisterCreateLink for CreateLink", () => {
+  it("creates CreateLink for CreateLink", () => {
     const action = mockCreateLinkAction();
     const record = mockRecord(action);
 
     const ops = recordToOps(record);
     const variants = ops.map(getOpVariant);
 
-    expect(variants).toContain("StoreRecord");
-    expect(variants).toContain("RegisterAgentActivity");
-    expect(variants).toContain("RegisterCreateLink");
+    expect(variants).toContain("CreateRecord");
+    expect(variants).toContain("AgentActivity");
+    expect(variants).toContain("CreateLink");
     expect(ops).toHaveLength(3);
   });
 
-  it("creates RegisterDeleteLink for DeleteLink with resolver", () => {
+  it("creates DeleteLink for DeleteLink with resolver", () => {
     const action = mockDeleteLinkAction();
     const record = mockRecord(action);
 
     const originalCreateLink = mockCreateLinkAction();
-    const { type: _type, ...createLinkWithoutType } = originalCreateLink;
-    const resolver = () => createLinkWithoutType;
+    const resolver = () => originalCreateLink;
 
     const ops = recordToOps(record, resolver);
     const variants = ops.map(getOpVariant);
 
-    expect(variants).toContain("StoreRecord");
-    expect(variants).toContain("RegisterAgentActivity");
-    expect(variants).toContain("RegisterDeleteLink");
+    expect(variants).toContain("CreateRecord");
+    expect(variants).toContain("AgentActivity");
+    expect(variants).toContain("DeleteLink");
     expect(ops).toHaveLength(3);
   });
 
-  it("skips RegisterDeleteLink without resolver", () => {
+  it("skips DeleteLink without resolver", () => {
     const action = mockDeleteLinkAction();
     const record = mockRecord(action);
 
     const ops = recordToOps(record);
     const variants = ops.map(getOpVariant);
 
-    expect(variants).toContain("StoreRecord");
-    expect(variants).toContain("RegisterAgentActivity");
-    expect(variants).not.toContain("RegisterDeleteLink");
-    // Only StoreRecord + RegisterAgentActivity
+    expect(variants).toContain("CreateRecord");
+    expect(variants).toContain("AgentActivity");
+    expect(variants).not.toContain("DeleteLink");
+    // Only CreateRecord + AgentActivity
     expect(ops).toHaveLength(2);
   });
 });
@@ -461,9 +463,9 @@ describe("pendingRecordToOps", () => {
     const ops = pendingRecordToOps(pendingRecord);
     const variants = ops.map(getOpVariant);
 
-    expect(variants).toContain("StoreRecord");
-    expect(variants).toContain("StoreEntry");
-    expect(variants).toContain("RegisterAgentActivity");
+    expect(variants).toContain("CreateRecord");
+    expect(variants).toContain("CreateEntry");
+    expect(variants).toContain("AgentActivity");
     expect(ops).toHaveLength(3);
   });
 
@@ -492,10 +494,10 @@ describe("pendingRecordToOps", () => {
     const ops = pendingRecordToOps(pendingRecord);
     const variants = ops.map(getOpVariant);
 
-    expect(variants).toContain("StoreRecord");
-    expect(variants).toContain("StoreEntry");
-    expect(variants).toContain("RegisterAgentActivity");
-    expect(variants.filter((v) => v === "RegisterUpdate")).toHaveLength(2);
+    expect(variants).toContain("CreateRecord");
+    expect(variants).toContain("CreateEntry");
+    expect(variants).toContain("AgentActivity");
+    expect(variants.filter((v) => v === "Update")).toHaveLength(2);
     expect(ops).toHaveLength(5);
   });
 
@@ -520,9 +522,9 @@ describe("pendingRecordToOps", () => {
     const ops = pendingRecordToOps(pendingRecord);
     const variants = ops.map(getOpVariant);
 
-    expect(variants).toContain("StoreRecord");
-    expect(variants).toContain("RegisterAgentActivity");
-    expect(variants).toContain("RegisterCreateLink");
+    expect(variants).toContain("CreateRecord");
+    expect(variants).toContain("AgentActivity");
+    expect(variants).toContain("CreateLink");
     expect(ops).toHaveLength(3);
   });
 });
@@ -537,17 +539,14 @@ describe("getOpVariant", () => {
     const entry = mockEntry();
     const record = mockRecord(action, entry);
 
-    const storeRecord = buildOpFromRecord(record, ChainOpType.StoreRecord)!;
-    expect(getOpVariant(storeRecord)).toBe("StoreRecord");
+    const createRecord = buildOpFromRecord(record, ChainOpType.CreateRecord)!;
+    expect(getOpVariant(createRecord)).toBe("CreateRecord");
 
-    const storeEntry = buildOpFromRecord(record, ChainOpType.StoreEntry)!;
-    expect(getOpVariant(storeEntry)).toBe("StoreEntry");
+    const createEntry = buildOpFromRecord(record, ChainOpType.CreateEntry)!;
+    expect(getOpVariant(createEntry)).toBe("CreateEntry");
 
-    const regActivity = buildOpFromRecord(
-      record,
-      ChainOpType.RegisterAgentActivity
-    )!;
-    expect(getOpVariant(regActivity)).toBe("RegisterAgentActivity");
+    const agentActivity = buildOpFromRecord(record, ChainOpType.AgentActivity)!;
+    expect(getOpVariant(agentActivity)).toBe("AgentActivity");
   });
 
   it("returns Unknown for unrecognized Op", () => {
@@ -560,72 +559,70 @@ describe("getOpVariant", () => {
 // ============================================================================
 
 describe("Op structure verification", () => {
-  it("StoreEntry action wraps Create in externally-tagged EntryCreationAction", () => {
+  it("CreateEntry action is the full Action, not a wrapped/stripped struct", () => {
     const action = mockCreateAction();
     const entry = mockEntry();
     const record = mockRecord(action, entry);
 
-    const op = buildOpFromRecord(record, ChainOpType.StoreEntry)!;
-    expect("StoreEntry" in op).toBe(true);
+    const op = buildOpFromRecord(record, ChainOpType.CreateEntry)!;
+    expect("CreateEntry" in op).toBe(true);
 
-    if ("StoreEntry" in op) {
-      const eca = op.StoreEntry.action.hashed.content;
-      // Should be { Create: { ...fields } } not { type: "Create", ... }
-      expect("Create" in eca).toBe(true);
-      expect("Update" in eca).toBe(false);
+    if ("CreateEntry" in op) {
+      const content = op.CreateEntry.action.hashed.content;
+      expect(content.data.type).toBe("Create");
+      expect(content.header).toBeDefined();
     }
   });
 
-  it("StoreEntry action wraps Update in externally-tagged EntryCreationAction", () => {
+  it("CreateEntry action carries an Update action's data.type when built from Update", () => {
     const action = mockUpdateAction();
     const entry = mockEntry();
     const record = mockRecord(action, entry);
 
-    const op = buildOpFromRecord(record, ChainOpType.StoreEntry)!;
-    expect("StoreEntry" in op).toBe(true);
+    const op = buildOpFromRecord(record, ChainOpType.CreateEntry)!;
+    expect("CreateEntry" in op).toBe(true);
 
-    if ("StoreEntry" in op) {
-      const eca = op.StoreEntry.action.hashed.content;
-      expect("Update" in eca).toBe(true);
-      expect("Create" in eca).toBe(false);
+    if ("CreateEntry" in op) {
+      const content = op.CreateEntry.action.hashed.content;
+      expect(content.data.type).toBe("Update");
     }
   });
 
-  it("RegisterUpdate inner content has no type field", () => {
+  it("Update inner content is the full Action (header + data)", () => {
     const action = mockUpdateAction();
     const entry = mockEntry();
     const record = mockRecord(action, entry);
 
-    const op = buildOpFromRecord(record, ChainOpType.RegisterUpdatedContent)!;
-    if ("RegisterUpdate" in op) {
-      const inner = op.RegisterUpdate.update.hashed.content;
-      expect((inner as any).type).toBeUndefined();
-      expect((inner as any).author).toBeDefined();
-      expect((inner as any).original_action_address).toBeDefined();
+    const op = buildOpFromRecord(record, ChainOpType.UpdateEntry)!;
+    if ("Update" in op) {
+      const inner = op.Update.update.hashed.content;
+      expect(inner.data.type).toBe("Update");
+      expect(inner.header.author).toBeDefined();
+      expect((inner.data as any).original_action_address).toBeDefined();
     }
   });
 
-  it("RegisterDelete inner content has no type field", () => {
+  it("Delete inner content is the full Action (header + data)", () => {
     const action = mockDeleteAction();
     const record = mockRecord(action);
 
-    const op = buildOpFromRecord(record, ChainOpType.RegisterDeletedBy)!;
-    if ("RegisterDelete" in op) {
-      const inner = op.RegisterDelete.delete.hashed.content;
-      expect((inner as any).type).toBeUndefined();
-      expect((inner as any).deletes_address).toBeDefined();
+    const op = buildOpFromRecord(record, ChainOpType.DeleteRecord)!;
+    if ("Delete" in op) {
+      const inner = op.Delete.delete.hashed.content;
+      expect(inner.data.type).toBe("Delete");
+      expect((inner.data as any).deletes_address).toBeDefined();
     }
   });
 
-  it("RegisterCreateLink inner content has no type field", () => {
+  it("CreateLink inner content is the full Action (header + data)", () => {
     const action = mockCreateLinkAction();
     const record = mockRecord(action);
 
-    const op = buildOpFromRecord(record, ChainOpType.RegisterAddLink)!;
-    if ("RegisterCreateLink" in op) {
-      const inner = op.RegisterCreateLink.create_link.hashed.content;
-      expect((inner as any).type).toBeUndefined();
-      expect((inner as any).base_address).toBeDefined();
+    const op = buildOpFromRecord(record, ChainOpType.CreateLink)!;
+    if ("CreateLink" in op) {
+      const inner = op.CreateLink.create_link.hashed.content;
+      expect(inner.data.type).toBe("CreateLink");
+      expect((inner.data as any).base_address).toBeDefined();
     }
   });
 
@@ -638,16 +635,112 @@ describe("Op structure verification", () => {
 
     const ops = recordToOps(record);
     for (const op of ops) {
-      if ("StoreRecord" in op) {
-        expect(op.StoreRecord.record.signed_action.signature).toEqual(
+      if ("CreateRecord" in op) {
+        expect(op.CreateRecord.record.signed_action.signature).toEqual(
           signature
         );
-      } else if ("StoreEntry" in op) {
-        expect(op.StoreEntry.action.signature).toEqual(signature);
-        expect(op.StoreEntry.action.hashed.hash).toEqual(actionHash);
-      } else if ("RegisterAgentActivity" in op) {
-        expect(op.RegisterAgentActivity.action.signature).toEqual(signature);
+      } else if ("CreateEntry" in op) {
+        expect(op.CreateEntry.action.signature).toEqual(signature);
+        expect(op.CreateEntry.action.hashed.hash).toEqual(actionHash);
+      } else if ("AgentActivity" in op) {
+        expect(op.AgentActivity.action.signature).toEqual(signature);
       }
+    }
+  });
+});
+
+// ============================================================================
+// Tests: entry-visibility privatization in Op building (Task 16)
+// ============================================================================
+
+describe("entry privatization in buildOpFromRecord", () => {
+  function mockPrivateCreateAction(): Action {
+    return {
+      header: {
+        author: mockAgentPubKey(1),
+        timestamp: Date.now() * 1000,
+        action_seq: 4,
+        prev_action: mockActionHash(2),
+      },
+      data: {
+        type: ActionType.Create,
+        entry_type: {
+          App: { entry_index: 0, zome_index: 0, visibility: "Private" },
+        },
+        entry_hash: mockEntryHash(3),
+      },
+    } as unknown as Action;
+  }
+
+  it("keeps the entry present in CreateEntry even when private (author's own inline validation)", () => {
+    const action = mockPrivateCreateAction();
+    const entry = mockEntry();
+    const record = mockRecord(action, entry);
+
+    const op = buildOpFromRecord(record, ChainOpType.CreateEntry)!;
+    expect("CreateEntry" in op).toBe(true);
+    if ("CreateEntry" in op) {
+      expect(op.CreateEntry.entry).toBe(entry);
+    }
+  });
+
+  it("hides a private entry from CreateRecord's record (action authority, produced for EVERY action)", () => {
+    // Rust's record_to_op privatizes the record for every op type EXCEPT
+    // CreateEntry - "including from ourselves if we are authoring private
+    // data" (app_validation_workflow.rs). Unlike CreateEntry's
+    // author's-own-inline-validation exemption, CreateRecord must hide it.
+    const action = mockPrivateCreateAction();
+    const entry = mockEntry();
+    const record = mockRecord(action, entry);
+
+    const op = buildOpFromRecord(record, ChainOpType.CreateRecord)!;
+    expect("CreateRecord" in op).toBe(true);
+    if ("CreateRecord" in op) {
+      const recordEntry = op.CreateRecord.record.entry;
+      expect(recordEntry).not.toEqual({ Present: entry });
+      expect(recordEntry && typeof recordEntry === "object" && "Present" in recordEntry).toBe(
+        false
+      );
+    }
+  });
+
+  it("keeps a public entry present in CreateRecord's record", () => {
+    const action = mockCreateAction(); // Public visibility
+    const entry = mockEntry();
+    const record = mockRecord(action, entry);
+
+    const op = buildOpFromRecord(record, ChainOpType.CreateRecord)!;
+    expect("CreateRecord" in op).toBe(true);
+    if ("CreateRecord" in op) {
+      expect(op.CreateRecord.record.entry).toEqual({ Present: entry });
+    }
+  });
+
+  it("hides a private entry's new_entry from an Update op", () => {
+    const action: Action = {
+      header: {
+        author: mockAgentPubKey(1),
+        timestamp: Date.now() * 1000,
+        action_seq: 5,
+        prev_action: mockActionHash(2),
+      },
+      data: {
+        type: ActionType.Update,
+        original_action_address: mockActionHash(4),
+        original_entry_address: mockEntryHash(5),
+        entry_type: {
+          App: { entry_index: 0, zome_index: 0, visibility: "Private" },
+        },
+        entry_hash: mockEntryHash(6),
+      },
+    } as unknown as Action;
+    const entry = mockEntry();
+    const record = mockRecord(action, entry);
+
+    const op = buildOpFromRecord(record, ChainOpType.UpdateEntry)!;
+    expect("Update" in op).toBe(true);
+    if ("Update" in op) {
+      expect(op.Update.new_entry).toBeNull();
     }
   });
 });

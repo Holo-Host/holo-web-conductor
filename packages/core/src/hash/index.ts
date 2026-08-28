@@ -18,15 +18,19 @@ import {
   HASH_TYPE_PREFIX,
   HoloHashType,
   ActionType,
+  ChainOpType,
+  type Action,
   type EntryHash,
   type ActionHash,
   type DnaHash,
+  type DhtOpHash,
 } from '@holochain/client';
 import { serializeAction, type SerializableAction } from '../types/holochain-serialization';
+import { orderAction } from '../dht/op-serialization';
 
 // Re-export library functions and types
-export { hashFrom32AndType, dhtLocationFrom32, HASH_TYPE_PREFIX, HoloHashType, ActionType };
-export type { EntryHash, ActionHash, DnaHash };
+export { hashFrom32AndType, dhtLocationFrom32, HASH_TYPE_PREFIX, HoloHashType, ActionType, ChainOpType };
+export type { EntryHash, ActionHash, DnaHash, DhtOpHash, Action };
 
 // Re-export serialization types for convenience
 export { serializeAction, type SerializableAction };
@@ -127,6 +131,57 @@ export function computeActionHashV2(action: SerializableAction): ActionHash {
   return hashFrom32AndType(hash32, HoloHashType.Action) as ActionHash;
 }
 
+/**
+ * Compute ActionHash from a 0.7 flat `Action` (the `@holochain/client`
+ * type, `{ header, data }`).
+ *
+ * Matches Rust's `ActionHash::with_data_sync(&action)`: the hashing input is
+ * `holochain_serialized_bytes::encode(&action)` over the flat `Action`
+ * struct - the same field ordering `serializeAction`/`computeActionHashV2`
+ * apply to the pre-0.7 `SerializableAction` shape, reused here via
+ * `orderAction` (`../dht/op-serialization.ts`, Task 9/11's ordering
+ * primitive) so any upstream `Action` object serializes byte-identically to
+ * Rust's derive-generated order regardless of its own JS property insertion
+ * order.
+ *
+ * @param action - A 0.7 `Action` (client-js shape)
+ * @returns 39-byte ActionHash
+ */
+export function hashAction(action: Action): ActionHash {
+  const serialized = new Uint8Array(encode(orderAction(action)));
+  const hash32 = blake2b256(serialized);
+  return hashFrom32AndType(hash32, HoloHashType.Action) as ActionHash;
+}
+
+/**
+ * Compute the content-derived DhtOpHash for a `ChainOp` of `opType` carrying
+ * `action`, without needing a full `ChainOp` in hand.
+ *
+ * Matches Rust's `ChainOpUniqueForm::op_hash(op_type, action)`
+ * (`holochain_types::op`, tag `holochain-0.7.0-rc.5`): `ChainOpUniqueForm` is
+ * an externally-tagged 9-variant enum, every variant borrowing the flat
+ * `&Action` unchanged (entry and signature are deliberately excluded - the
+ * signature is redundant with the action, and the entry is already addressed
+ * by the action's `entry_hash`). Encoded, this becomes a single-key map
+ * `{ <opType>: <ordered Action> }` - `ChainOpType`'s enum values already
+ * match the Rust variant names exactly (see `dht-op-types.ts`), so `opType`
+ * is used directly as the map key.
+ *
+ * The enum discriminant is what makes one action yield distinct op hashes
+ * per op type (e.g. a `Create` action's `CreateRecord` and `AgentActivity`
+ * ops hash differently despite sharing the same underlying action).
+ *
+ * @param opType - The `ChainOpType` discriminant (op variant)
+ * @param action - The action carried by the op (borrowed, not re-signed)
+ * @returns 39-byte DhtOpHash
+ */
+export function hashOp(opType: ChainOpType, action: Action): DhtOpHash {
+  const uniqueForm = { [opType]: orderAction(action) };
+  const serialized = new Uint8Array(encode(uniqueForm));
+  const hash32 = blake2b256(serialized);
+  return hashFrom32AndType(hash32, HoloHashType.DhtOp) as DhtOpHash;
+}
+
 // ============================================================================
 // WASM Hash Computation
 // ============================================================================
@@ -178,12 +233,27 @@ export interface DnaModifiersForHash {
  * Holochain computes DNA hashes by:
  * 1. Creating a DnaDefHash structure containing only:
  *    - modifiers: { network_seed, properties }
- *    - integrity_zomes: [(name, { wasm_hash, dependencies }), ...]
+ *    - integrity_zomes: [(name, { Wasm: { wasm_hash, dependencies } }), ...]
  * 2. Serializing with msgpack
  * 3. Hashing with Blake2b-256
  * 4. Wrapping as HoloHash with Dna type
  *
  * NOTE: Coordinator zomes are NOT included in the DNA hash.
+ *
+ * 0.7 shape (verified against `holochain_zome_types::dna_def::DnaDefHash` /
+ * `zome::{IntegrityZomeDef, ZomeDef, WasmZomeDef}`, tag `holochain-0.7.0-rc.5`):
+ * `ZomeDef` dropped `#[serde(untagged)]` - it is now a plain (externally
+ * tagged) enum with variants `Wasm(WasmZomeDef)` / `Inline(InlineZomeDef)`,
+ * so a WASM zome serializes as the single-key map `{ "Wasm": { wasm_hash,
+ * dependencies } }` rather than the bare `{ wasm_hash, dependencies }` used
+ * pre-0.7. `IntegrityZomeDef` is a one-field tuple struct wrapping `ZomeDef`
+ * with no additional derive, so serde treats it as a newtype struct and
+ * serializes it transparently as the inner `ZomeDef` - it contributes no
+ * extra wrapping of its own. `WasmZomeDef`'s fields (`wasm_hash`,
+ * `dependencies`) and `DnaModifiers`'s fields (`network_seed`, `properties`)
+ * are unchanged from 0.6. See `hash.test.ts`'s
+ * `computeDnaHash (0.7 tagged ZomeDef, hc-CLI fixture-anchored)` suite for
+ * the byte-exact fixture verification against the real `hc dna hash` CLI.
  *
  * @param modifiers - DNA modifiers (network_seed, properties)
  * @param integrityZomes - Integrity zome definitions
@@ -193,14 +263,17 @@ export function computeDnaHash(
   modifiers: DnaModifiersForHash,
   integrityZomes: IntegrityZomeForHash[]
 ): DnaHash {
-  // Build the DnaDefHash structure
-  // In Rust, IntegrityZomeDef wraps ZomeDef::Wasm(WasmZome { wasm_hash, dependencies })
-  // When serialized, ZomeDef::Wasm uses #[serde(untagged)] so it becomes just WasmZome
+  // Build the DnaDefHash structure.
+  // In Rust (0.7), IntegrityZomeDef newtype-wraps ZomeDef::Wasm(WasmZomeDef
+  // { wasm_hash, dependencies }). ZomeDef is now a plain externally-tagged
+  // enum (no #[serde(untagged)]), so it serializes as { Wasm: WasmZomeDef }.
   const integrityZomesForHash = integrityZomes.map(zome => [
     zome.name,
     {
-      wasm_hash: zome.wasmHash,
-      dependencies: zome.dependencies,
+      Wasm: {
+        wasm_hash: zome.wasmHash,
+        dependencies: zome.dependencies,
+      },
     }
   ]);
 

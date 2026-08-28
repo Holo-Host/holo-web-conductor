@@ -44,8 +44,18 @@ import type {
   InitZomesComplete,
   OpenChain,
   CloseChain,
-  NewEntryAction,
 } from '@holochain/client';
+
+/**
+ * NewEntryAction - Create or Update, the two action variants that create a
+ * new entry.
+ *
+ * @holochain/client 0.21.0 no longer exports this union (nor does its
+ * `ActionData` union include `Create`/`Update` at all - see the note on
+ * `Action` below), so it is redefined here from the two variant interfaces
+ * it still exports.
+ */
+export type NewEntryAction = Create | Update;
 
 // Entry types
 import type {
@@ -71,7 +81,6 @@ import type {
   LinkType as ClientLinkType,
   LinkTag,
   ZomeIndex,
-  RateWeight,
 } from '@holochain/client';
 
 // Details types
@@ -112,9 +121,33 @@ export type {
   Delete,
   CreateLink,
   DeleteLink,
-  NewEntryAction,
+  OpenChain,
+  CloseChain,
 };
 export { ActionType };
+
+/**
+ * MigrationTarget - the wire-format target of a chain migration
+ * (`CloseChain.new_target` / `OpenChain.prev_target`).
+ *
+ * @holochain/client 0.21.0 types this as `DnaHash | AgentPubKey` (both plain
+ * `Uint8Array` aliases - see `node_modules/@holochain/client/lib/types.d.ts`),
+ * which loses the discriminant entirely. That's a client-js gap like the
+ * Create/Update omission from `ActionData` documented below: the real Rust
+ * type (`holochain_integrity_types::action::MigrationTarget`) derives
+ * `Serialize`/`Deserialize` with no `#[serde(...)]` override, so serde's
+ * default (externally tagged) enum representation applies, producing
+ * `{"Dna": <DnaHash>}` or `{"Agent": <AgentPubKey>}` on the wire. This
+ * redefines it correctly so callers can narrow on the tag.
+ */
+export type MigrationTarget = { Dna: DnaHash } | { Agent: AgentPubKey };
+
+/**
+ * Type guard for CloseChain action
+ */
+export function isCloseChainAction(action: Action): action is Action & { data: CloseChain } {
+  return action.data.type === ActionType.CloseChain;
+}
 
 // Re-export Entry types
 export type {
@@ -123,7 +156,6 @@ export type {
   AppEntryDef,
   LinkTag,
   ZomeIndex,
-  RateWeight,
 };
 
 // Re-export Record and Link types
@@ -145,7 +177,11 @@ export { encodeHashToBase64, decodeHashFromBase64 };
  * This is the format that comes from @holochain/client and is used when
  * communicating with Holochain or encoding/decoding for WASM.
  *
- * Uses `type: ActionType.Create` (enum discriminant)
+ * Holochain 0.7 (`@holochain/client` 0.21.0) splits an action into
+ * `{ header, data }`: `header` carries the fields common to every variant
+ * (`author`, `timestamp`, `action_seq`, `prev_action`), and `data` carries
+ * the per-variant payload tagged with `data.type` (the `ActionType` enum
+ * discriminant, e.g. `ActionType.Create`).
  *
  * Note: The storage layer uses a different format (StoredAction) with string literals.
  * See `storage/types.ts` for the storage format.
@@ -505,68 +541,109 @@ export function getHashType(hash: Uint8Array): HashType {
 // ============================================================================
 // Action Type Guards
 // ============================================================================
+//
+// Holochain 0.7 / @holochain/client 0.21.0 splits `Action` into
+// `{ header, data }`, where `data.type` (the `ActionType` enum) carries the
+// variant discriminant. Unlike the pre-0.7 flat `Action` shape, the
+// Create/Update guards below return `boolean` rather than `action is X`
+// type predicates: client-js 0.21.0's exported `ActionData` union itself
+// omits `Create` and `Update` (confirmed against
+// `node_modules/@holochain/client/lib/hdk/action.d.ts` - a client-js gap,
+// since the underlying Rust `ActionData` enum and the `ActionType` enum
+// both do include them). Two consequences of that gap, both worked around
+// below:
+//   1. `Create`/`Update` cannot be used as `action is` narrowing targets for
+//      `action.data` (TS2739: not assignable to `Action`). Callers that
+//      need the variant-specific fields should narrow with `isNewEntryAction`
+//      and then read through `action.data as <Variant>` (see `newEntryHash`).
+//   2. `action.data.type === ActionType.Create` does not even type-check as
+//      a plain boolean expression: since `ActionType.Create` has zero
+//      overlap with the narrowed (Create/Update-less) `data.type` union, TS
+//      flags it as an unintentional comparison (TS2367). Widening back to
+//      the full `ActionType` enum with a cast before comparing sidesteps
+//      this without erasing the type to `any`/`unknown`.
 
 /**
  * Type guard for Create action
  */
-export function isCreateAction(action: Action): action is Create {
-  return action.type === ActionType.Create;
+export function isCreateAction(action: Action): boolean {
+  return (action.data.type as ActionType) === ActionType.Create;
 }
 
 /**
  * Type guard for Update action
  */
-export function isUpdateAction(action: Action): action is Update {
-  return action.type === ActionType.Update;
+export function isUpdateAction(action: Action): boolean {
+  return (action.data.type as ActionType) === ActionType.Update;
 }
 
 /**
  * Type guard for Delete action
  */
-export function isDeleteAction(action: Action): action is Delete {
-  return action.type === ActionType.Delete;
+export function isDeleteAction(action: Action): action is Action & { data: Delete } {
+  return action.data.type === ActionType.Delete;
 }
 
 /**
  * Type guard for CreateLink action
  */
-export function isCreateLinkAction(action: Action): action is CreateLink {
-  return action.type === ActionType.CreateLink;
+export function isCreateLinkAction(action: Action): action is Action & { data: CreateLink } {
+  return action.data.type === ActionType.CreateLink;
 }
 
 /**
  * Type guard for DeleteLink action
  */
-export function isDeleteLinkAction(action: Action): action is DeleteLink {
-  return action.type === ActionType.DeleteLink;
+export function isDeleteLinkAction(action: Action): action is Action & { data: DeleteLink } {
+  return action.data.type === ActionType.DeleteLink;
 }
 
 /**
  * Type guard for NewEntryAction (Create or Update - actions that create entries)
  */
-export function isNewEntryAction(action: Action): action is NewEntryAction {
-  return action.type === ActionType.Create || action.type === ActionType.Update;
+export function isNewEntryAction(action: Action): boolean {
+  const type = action.data.type as ActionType;
+  return type === ActionType.Create || type === ActionType.Update;
 }
 
 /**
  * Type guard for Dna action
  */
-export function isDnaAction(action: Action): action is DnaAction {
-  return action.type === ActionType.Dna;
+export function isDnaAction(action: Action): action is Action & { data: DnaAction } {
+  return action.data.type === ActionType.Dna;
 }
 
 /**
  * Type guard for AgentValidationPkg action
  */
-export function isAgentValidationPkgAction(action: Action): action is AgentValidationPkg {
-  return action.type === ActionType.AgentValidationPkg;
+export function isAgentValidationPkgAction(
+  action: Action
+): action is Action & { data: AgentValidationPkg } {
+  return action.data.type === ActionType.AgentValidationPkg;
 }
 
 /**
  * Type guard for InitZomesComplete action
  */
-export function isInitZomesCompleteAction(action: Action): action is InitZomesComplete {
-  return action.type === ActionType.InitZomesComplete;
+export function isInitZomesCompleteAction(
+  action: Action
+): action is Action & { data: InitZomesComplete } {
+  return action.data.type === ActionType.InitZomesComplete;
+}
+
+/**
+ * Entry hash for Create/Update actions, else null.
+ *
+ * `Create` and `Update` cannot be used as an `action is` narrowing target
+ * (see note above), so this reads through an explicit cast once
+ * `isNewEntryAction` has confirmed the variant. `ActionData` (the type of
+ * `action.data`) doesn't sufficiently overlap with `Create | Update` for a
+ * direct cast either (same client-js gap), hence the `unknown` bounce.
+ */
+export function newEntryHash(action: Action): EntryHash | null {
+  return isNewEntryAction(action)
+    ? (action.data as unknown as Create | Update).entry_hash
+    : null;
 }
 
 // ============================================================================

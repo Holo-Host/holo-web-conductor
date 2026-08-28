@@ -5,7 +5,7 @@ echo "Building test-zome WASM..."
 cd "$(dirname "$0")"
 
 # Build WASM with custom getrandom backend
-RUSTFLAGS='--cfg getrandom_backend="custom"' cargo build --release --target wasm32-unknown-unknown
+RUSTFLAGS='--cfg getrandom_backend="custom" -C link-arg=--import-undefined' cargo build --release --target wasm32-unknown-unknown
 
 echo "Copying WASM to bundle directory..."
 mkdir -p bundle

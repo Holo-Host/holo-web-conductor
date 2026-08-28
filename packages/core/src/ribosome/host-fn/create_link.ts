@@ -92,7 +92,6 @@ export const createLink: HostFunctionImpl = (context, inputPtr, inputLen) => {
     zome_index: zomeIndex,
     link_type: linkType,
     tag,
-    weight: { bucket_id: 0, units: 0 },  // RateWeight (not EntryRateWeight)
   });
 
   // Serialize action for both hashing and signing (same bytes)

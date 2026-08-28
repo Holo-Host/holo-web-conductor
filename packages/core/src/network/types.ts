@@ -20,7 +20,6 @@ import type {
   Timestamp,
   LinkTag,
 } from '../types/holochain-types';
-import type { RateWeight } from '../types/holochain-serialization';
 
 // ============================================================================
 // Agent Activity types (matching Holochain wire protocol responses)
@@ -85,13 +84,32 @@ export interface RegisterAgentActivity {
 
 /**
  * Must-get agent activity response variants.
- * Matches holochain_types::chain::MustGetAgentActivityResponse
+ *
+ * Matches `holochain_types::chain::MustGetAgentActivityResponse` (tag
+ * `holochain-0.7.0-rc.5`). 0.7 replaced the old `'EmptyRange'` catch-all
+ * with four more specific variants (`UntilHashMissing`,
+ * `UntilTimestampIndeterminate`, `UntilHashAfterChainHead`,
+ * `UntilTimestampGreaterThanChainHead`) - see
+ * `../ribosome/host-fn/must_get_agent_activity.ts` for the decision table
+ * that interprets them, ported from
+ * `holochain/crates/holochain/src/core/ribosome/host_fn/must_get_agent_activity.rs`.
+ *
+ * NOTE: `@hwc/core` itself ships no default `NetworkService` implementation
+ * (the prior `SyncXHRNetworkService` was removed - see
+ * `must_get_agent_activity.ts`'s doc comment for details); the production
+ * path is `packages/extension/src/offscreen/ribosome-worker.ts`'s
+ * `ProxyNetworkService`, which the extension registers via
+ * `setNetworkService()`. See `must_get_agent_activity.ts` for the current
+ * gap in how much of this type that production path actually populates.
  */
 export type MustGetAgentActivityResponse =
   | { Activity: { activity: RegisterAgentActivity[]; warrants: any[] } }
   | 'IncompleteChain'
   | { ChainTopNotFound: ActionHash }
-  | 'EmptyRange';
+  | { UntilHashMissing: ActionHash }
+  | { UntilTimestampIndeterminate: Timestamp }
+  | { UntilHashAfterChainHead: ActionHash }
+  | { UntilTimestampGreaterThanChainHead: Timestamp };
 
 /**
  * Network record - a record fetched from the network
@@ -108,7 +126,7 @@ export interface NetworkRecord {
 export type NetworkEntry =
   | { Present: Entry }
   | 'Hidden'
-  | 'NotApplicable'
+  | 'NA'
   | 'NotStored';
 
 /**
@@ -136,8 +154,6 @@ export interface NetworkLink {
   signature?: Signature;
   /** Action sequence number (from WireCreateLink; absent for locally-stored links) */
   action_seq?: number;
-  /** Rate weight (from WireCreateLink; absent for locally-stored links) */
-  weight?: RateWeight;
 }
 
 /**

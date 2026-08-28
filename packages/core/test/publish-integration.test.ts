@@ -122,22 +122,27 @@ function buildMockRecord(seed: number = 0): Record {
   const actionHash = mockActionHash(seed + 200);
   const signature = mockSignature();
 
-  // Create a simple Create action
+  // Create a simple Create action.
+  // 0.7 splits Action into { header, data } and drops the `weight` field -
+  // see ../src/types/holochain-serialization.ts's file header comment.
   const action = {
-    type: "Create" as const,
-    author,
-    timestamp: BigInt(Date.now() * 1000),
-    action_seq: 3,
-    prev_action: mockActionHash(seed - 1),
-    entry_type: {
-      App: {
-        entry_index: 0,
-        zome_index: 0,
-        visibility: "Public" as const,
-      },
+    header: {
+      author,
+      timestamp: Date.now() * 1000,
+      action_seq: 3,
+      prev_action: mockActionHash(seed - 1),
     },
-    entry_hash: entryHash,
-    weight: { bucket_id: 0, units: 0, rate_bytes: 0 },
+    data: {
+      type: "Create" as const,
+      entry_type: {
+        App: {
+          entry_index: 0,
+          zome_index: 0,
+          visibility: "Public" as const,
+        },
+      },
+      entry_hash: entryHash,
+    },
   };
 
   // Entry content (simple test data)
@@ -185,12 +190,12 @@ describe("Publish Integration", () => {
       const record = buildMockRecord(1);
       const ops = produceOpsFromRecord(record);
 
-      // Create action should produce: StoreRecord, RegisterAgentActivity, StoreEntry
+      // Create action should produce: CreateRecord, AgentActivity, CreateEntry
       expect(ops.length).toBeGreaterThanOrEqual(2);
 
       const opTypes = ops.map((op) => op.type);
-      expect(opTypes).toContain(ChainOpType.StoreRecord);
-      expect(opTypes).toContain(ChainOpType.RegisterAgentActivity);
+      expect(opTypes).toContain(ChainOpType.CreateRecord);
+      expect(opTypes).toContain(ChainOpType.AgentActivity);
     });
 
     it("should serialize ops for linker transmission", async () => {
@@ -227,7 +232,7 @@ describe("Publish Integration", () => {
         const encoded = encodeWithBigInt(dhtOp);
         return {
           op_data: toBase64(new Uint8Array(encoded)),
-          signature: toBase64(op.signature),
+          signature: toBase64(op.signedAction.signature),
         };
       });
 

@@ -1,6 +1,18 @@
 /**
  * TypeScript types matching Holochain's Rust types
  * Based on holochain_integrity_types and holochain_zome_types
+ *
+ * Trimmed to the subset actually imported from this file: `Entry`
+ * (host-fn/entry-utils.ts), `Record` and `RecordEntry` (host-fn/get.ts,
+ * host-fn/query.ts). This file previously also carried a flat 0.6-era
+ * `Action` union (with `weight` fields and a comment claiming `prev_action`
+ * is omitted when `None`, which is backwards for 0.7) that nothing here
+ * imports - see packages/core/src/types/holochain-types.ts for the
+ * actively-maintained 0.7 action/type set (sourced from @holochain/client)
+ * used by the rest of this package. `ActionHashed.content` below is
+ * `unknown` because every caller of `Record` in this package builds/reads
+ * it through an `unknown` cast rather than relying on a typed action shape
+ * here.
  */
 
 // ============================================================================
@@ -48,6 +60,9 @@ export type Entry =
 
 // ============================================================================
 // RecordEntry (from holochain_integrity_types/src/record.rs)
+//
+// 0.7 wire variants serialize as bare strings for the unit cases: "Hidden",
+// "NA" (not "NotApplicable" - see commit ced444f), "NotStored".
 // ============================================================================
 
 export type RecordEntry =
@@ -57,128 +72,6 @@ export type RecordEntry =
   | "NotStored";
 
 // ============================================================================
-// Action types (from holochain_integrity_types/src/action.rs)
-// ============================================================================
-
-/**
- * Weight for rate limiting
- */
-export interface RateWeight {
-  bucket_id: number;
-  units: number;
-  rate_bytes: number;
-}
-
-/**
- * Common fields for all actions
- */
-export interface ActionCommon {
-  type: string;
-  author: Uint8Array;          // AgentPubKey (39 bytes)
-  timestamp: number;           // Timestamp (microseconds as i64)
-  action_seq: number;          // u32
-  // NOTE: When serializing to MessagePack, this field should be OMITTED (not included)
-  // when the value is null/undefined. Rust's Option<T> serializes as omitted field, not null.
-  prev_action?: Uint8Array;    // Option<ActionHash> (39 bytes) - omit when None
-}
-
-/**
- * Dna action (first action in chain)
- *
- * Source: holochain/crates/holochain_integrity_types/src/action.rs
- * Note: Dna action does NOT have action_seq or prev_action fields
- * (action_seq is implicitly 0, prev_action is implicitly None)
- */
-export interface DnaAction {
-  type: "Dna";
-  author: Uint8Array;          // AgentPubKey (39 bytes)
-  timestamp: number;           // Timestamp (microseconds as i64)
-  hash: Uint8Array;            // DnaHash (39 bytes)
-}
-
-/**
- * AgentValidationPkg action
- */
-export interface AgentValidationPkgAction extends ActionCommon {
-  type: "AgentValidationPkg";
-  membrane_proof?: Uint8Array;  // Option<MembraneProof>
-}
-
-/**
- * InitZomesComplete action
- */
-export interface InitZomesCompleteAction extends ActionCommon {
-  type: "InitZomesComplete";
-}
-
-/**
- * Create action
- */
-export interface CreateAction extends ActionCommon {
-  type: "Create";
-  entry_type: EntryType;
-  entry_hash: Uint8Array;      // EntryHash (39 bytes)
-  weight: RateWeight;
-}
-
-/**
- * Update action
- */
-export interface UpdateAction extends ActionCommon {
-  type: "Update";
-  entry_type: EntryType;
-  entry_hash: Uint8Array;
-  weight: RateWeight;
-  original_action_address: Uint8Array;  // ActionHash
-  original_entry_address: Uint8Array;   // EntryHash
-}
-
-/**
- * Delete action
- */
-export interface DeleteAction extends ActionCommon {
-  type: "Delete";
-  deletes_address: Uint8Array;        // ActionHash
-  deletes_entry_address: Uint8Array;  // EntryHash
-  weight?: { bucket_id: number; units: number; rate_bytes: number };
-}
-
-/**
- * CreateLink action
- */
-export interface CreateLinkAction extends ActionCommon {
-  type: "CreateLink";
-  base_address: Uint8Array;    // AnyLinkableHash (39 bytes)
-  target_address: Uint8Array;  // AnyLinkableHash (39 bytes)
-  zome_index: number;          // ZomeIndex (u8)
-  link_type: number;           // LinkType (u8)
-  tag: Uint8Array;             // LinkTag (bytes)
-  weight: RateWeight;
-}
-
-/**
- * DeleteLink action
- */
-export interface DeleteLinkAction extends ActionCommon {
-  type: "DeleteLink";
-  link_add_address: Uint8Array;  // ActionHash
-  base_address: Uint8Array;      // AnyLinkableHash
-}
-
-/**
- * Union type for all actions
- */
-export type Action =
-  | DnaAction
-  | AgentValidationPkgAction
-  | InitZomesCompleteAction
-  | CreateAction
-  | UpdateAction
-  | DeleteAction
-  | CreateLinkAction
-  | DeleteLinkAction;
-
-// ============================================================================
 // Record structures (from holochain_integrity_types/src/record.rs)
 // ============================================================================
 
@@ -186,7 +79,7 @@ export type Action =
  * ActionHashed
  */
 export interface ActionHashed {
-  content: Action;
+  content: unknown;  // Action - callers cast through `unknown`, see file header
   hash: Uint8Array;  // ActionHash (39 bytes)
 }
 

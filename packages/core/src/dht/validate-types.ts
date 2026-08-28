@@ -30,17 +30,30 @@ export type UnresolvedDependencies =
 /**
  * Chain filter for agent activity queries.
  *
- * Simplified for HWC - full implementation would match
- * holochain_integrity_types/src/chain.rs
+ * Matches Rust's `holochain_integrity_types::chain::ChainFilter` (tag
+ * `holochain-0.7.0-rc.5`): `chain_top` plus `limit_conditions` - the 0.7
+ * rename/restructure of the pre-0.7 `filters: ChainFilters` field (see
+ * {@link LimitConditions}). `include_cached_entries` is part of the real
+ * struct too; HWC's `must_get_agent_activity` host fn doesn't act on it
+ * (it always requests `include_cached_entries: false` over the network), so
+ * it's typed but optional here.
  */
 export interface ChainFilter {
   chain_top: Uint8Array;
-  filters: ChainFilters;
+  limit_conditions: LimitConditions;
+  include_cached_entries?: boolean;
 }
 
 /**
- * Filter variants for chain queries.
+ * When to stop walking the chain backward from `chain_top`.
+ *
+ * Matches Rust's `holochain_integrity_types::chain::LimitConditions` - the
+ * 0.7 rename/restructure of the pre-0.7 `ChainFilters` enum (which only had
+ * `Until`/`Take`). Externally tagged (serde default); `ToGenesis` (the
+ * default) is a unit variant serializing as the bare string `"ToGenesis"`.
  */
-export type ChainFilters =
-  | { Until: Uint8Array[] }
-  | { Take: number };
+export type LimitConditions =
+  | "ToGenesis"
+  | { Take: number }
+  | { UntilTimestamp: number }
+  | { UntilHash: Uint8Array };

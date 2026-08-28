@@ -14,6 +14,21 @@ import { startE2EServer, fakeAgentKey, type E2EServer } from '@holo-host/joining
 import { WebConductorAppClient } from './WebConductorAppClient';
 import { JoiningError } from '@holo-host/joining-service/client';
 import { createMockHolochain, MOCK_APP_INFO, MOCK_AGENT_KEY, type MockHolochain } from './test-helpers';
+import { encodeHashToBase64 } from '@holochain/client';
+
+// Generate a fake DnaHash in HoloHash base64 format ("u" + base64url), matching
+// joining-service's isValidDnaHash check (39 bytes, 0x84 0x2d 0x24 prefix). The
+// remaining bytes carry no meaningful DHT location — the service doesn't check it.
+function fakeDnaHash(seed = 0): string {
+  const bytes = new Uint8Array(39);
+  bytes[0] = 0x84;
+  bytes[1] = 0x2d;
+  bytes[2] = 0x24;
+  for (let i = 3; i < 39; i++) {
+    bytes[i] = (seed + i) & 0xff;
+  }
+  return encodeHashToBase64(bytes);
+}
 
 // Intercept only .happ URLs, let joining-service HTTP calls pass through
 function installFetchInterceptor(): void {
@@ -79,7 +94,7 @@ describe('Integration: WebConductorAppClient ↔ joining-service', () => {
       server = await startE2EServer({
         auth_methods: ['open'],
         membrane_proof: { enabled: true },
-        dna_hashes: ['uhC0kTestDna1'],
+        roles: { app_role: { dna_hash: fakeDnaHash(1) } },
       });
 
       mock = createMockHolochain({
@@ -115,10 +130,10 @@ describe('Integration: WebConductorAppClient ↔ joining-service', () => {
       const installArgs = mock._lastInstallCall as Record<string, unknown>;
       expect(installArgs.membraneProofs).toBeDefined();
 
-      // Membrane proof for uhC0kTestDna1 should be present
+      // Membrane proof for the app_role role should be present
       const proofs = installArgs.membraneProofs as Record<string, Uint8Array>;
-      expect(proofs['uhC0kTestDna1']).toBeInstanceOf(Uint8Array);
-      expect(proofs['uhC0kTestDna1'].length).toBeGreaterThan(0);
+      expect(proofs['app_role']).toBeInstanceOf(Uint8Array);
+      expect(proofs['app_role'].length).toBeGreaterThan(0);
     });
 
     it('installs hApp bundle from provision URL', async () => {

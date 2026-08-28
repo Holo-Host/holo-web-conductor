@@ -158,8 +158,10 @@ start_bootstrap_server() {
         exit 1
     fi
 
-    # Start bootstrap server (testing mode uses 127.0.0.1:0 for random port)
-    kitsune2-bootstrap-srv --sbd-disable-rate-limiting > bootstrap.log 2>&1 &
+    # Start bootstrap server (testing mode uses 127.0.0.1:0 for random port).
+    # --sbd-disable-rate-limiting was removed in the 0.7-era kitsune2-bootstrap-srv;
+    # testing mode already uses light-weight settings suitable for e2e.
+    kitsune2-bootstrap-srv > bootstrap.log 2>&1 &
     BOOTSTRAP_PID=$!
     echo "$BOOTSTRAP_PID" > bootstrap.pid
 
@@ -343,7 +345,10 @@ start_conductors() {
 }
 
 # Wait for conductors to establish their DHT arcs via gossip
-# Verifies by creating an entry on conductor 1 and fetching from conductor 2
+# Verifies by grepping each conductor's log for a converged (NoDiff) gossip round.
+# NOTE: `hc sandbox call` (list-dnas/list-cells) was removed from the 0.7-era `hc`
+# CLI, so this can no longer poll the admin interface directly. Instead it looks
+# for kitsune2's own gossip convergence signal in the conductor logs.
 wait_for_arc_establishment() {
     if [ "$NUM_CONDUCTORS" -lt 2 ]; then
         log_info "Single conductor mode - skipping arc establishment wait"
@@ -351,21 +356,11 @@ wait_for_arc_establishment() {
     fi
 
     log_info "Waiting for conductors to establish DHT arcs via gossip..."
-    log_info "Will verify by testing cross-conductor data sync"
+    log_info "Will verify by checking conductor logs for a converged gossip round"
 
     local MAX_WAIT=90
     local WAITED=0
     local VERIFIED=false
-
-    # Get admin ports
-    local ADMIN_1=$(cat "$SANDBOX_DIR/admin_port.txt" 2>/dev/null)
-    local ADMIN_2=$(cat "$SANDBOX_DIR/admin_port_2.txt" 2>/dev/null)
-
-    if [ -z "$ADMIN_1" ] || [ -z "$ADMIN_2" ]; then
-        log_warn "Could not get admin ports, falling back to time-based wait"
-        sleep 60
-        return 0
-    fi
 
     # Wait a bit for initial gossip to start
     sleep 10
@@ -391,28 +386,18 @@ wait_for_arc_establishment() {
             return 1
         fi
 
-        # Try to verify sync by checking if conductor 2 can list agents from conductor 1's space
-        # This is a lightweight check that doesn't require creating entries
-        local DNA_1=$(hc sandbox call --running="$ADMIN_1" list-dnas 2>/dev/null | grep -oP '"uhC0k[^"]+' | head -1 | tr -d '"')
-        local DNA_2=$(hc sandbox call --running="$ADMIN_2" list-dnas 2>/dev/null | grep -oP '"uhC0k[^"]+' | head -1 | tr -d '"')
+        # A "NoDiff" gossip message means that conductor's kitsune2 gossip module
+        # believes it has no more DHT ops to exchange with its peer - i.e. it has
+        # converged. Check both conductor logs for this signal.
+        local CONVERGED_1=false
+        local CONVERGED_2=false
+        grep -q "NoDiff(K2Gossip" "$SANDBOX_DIR/sandbox-generate.log" 2>/dev/null && CONVERGED_1=true
+        grep -q "NoDiff(K2Gossip" "$SANDBOX_DIR/sandbox-generate_2.log" 2>/dev/null && CONVERGED_2=true
 
-        if [ -n "$DNA_1" ] && [ -n "$DNA_2" ] && [ "$DNA_1" = "$DNA_2" ]; then
-            # Both conductors have the same DNA - they should be able to gossip
-            # Check if they can see each other by querying agent info
-            local AGENTS_1=$(hc sandbox call --running="$ADMIN_1" list-cells 2>/dev/null | grep -c "uhCAk" || echo "0")
-            local AGENTS_2=$(hc sandbox call --running="$ADMIN_2" list-cells 2>/dev/null | grep -c "uhCAk" || echo "0")
-
-            if [ "$AGENTS_1" -gt 0 ] && [ "$AGENTS_2" -gt 0 ]; then
-                log_info "Arc verification: Conductor 1 has $AGENTS_1 cell(s), Conductor 2 has $AGENTS_2 cell(s)"
-                log_info "Both conductors have cells on DNA: $DNA_1"
-
-                # Give additional time for gossip to complete
-                if [ $WAITED -ge 30 ]; then
-                    log_info "Arc establishment verified after ${WAITED}s"
-                    VERIFIED=true
-                    break
-                fi
-            fi
+        if [ "$CONVERGED_1" = true ] && [ "$CONVERGED_2" = true ]; then
+            log_info "Arc verification: both conductors report a converged (NoDiff) gossip round"
+            VERIFIED=true
+            break
         fi
 
         # Log progress every 10 seconds
@@ -483,7 +468,7 @@ start_linker() {
     log_info "Kitsune2 bootstrap: $BOOTSTRAP_URL"
     log_info "Kitsune2 relay: $RELAY_URL"
 
-    H2HC_LINKER_ADMIN_WS_URL="127.0.0.1:$ACTUAL_ADMIN" \
+    H2HC_LINKER_CONDUCTOR_URL="127.0.0.1:$ACTUAL_ADMIN" \
     H2HC_LINKER_BOOTSTRAP_URL="$BOOTSTRAP_URL" \
     H2HC_LINKER_RELAY_URL="$RELAY_URL" \
     RUST_LOG="info,h2hc_linker=debug" \
@@ -932,30 +917,19 @@ clean_sandbox() {
 }
 
 # Get and save DNA hash from conductor
+# NOTE: `hc sandbox call` (list-dnas) was removed from the 0.7-era `hc` CLI, so
+# this is read straight out of the admin API traffic already logged by the
+# conductor (the `AppInstalled`/`AppEnabled` admin responses include the DnaHash).
 save_dna_hash() {
     log_info "Getting DNA hash from sandbox..."
 
     cd "$SANDBOX_DIR"
 
-    # Get the admin port
-    local ACTUAL_ADMIN
-    if [ -f admin_port.txt ]; then
-        ACTUAL_ADMIN=$(cat admin_port.txt)
-    else
-        log_warn "Admin port not saved, trying to parse from log"
-        ACTUAL_ADMIN=$(grep -oP '"admin_port":\K\d+' sandbox-generate.log 2>/dev/null | head -1)
-    fi
-
-    if [ -z "$ACTUAL_ADMIN" ]; then
-        log_warn "Could not determine admin port"
-        return 1
-    fi
-
     local DNA_HASH
-    DNA_HASH=$(hc sandbox call --running="$ACTUAL_ADMIN" list-dnas 2>&1 | grep -oP '"uhC0k[^"]+' | head -1 | tr -d '"')
+    DNA_HASH=$(grep -oP 'DnaHash\(\Kuh[A-Za-z0-9_-]+(?=\))' sandbox-generate.log 2>/dev/null | head -1)
 
     if [ -z "$DNA_HASH" ]; then
-        log_warn "Could not get DNA hash from sandbox"
+        log_warn "Could not get DNA hash from sandbox log"
         return 1
     fi
 
@@ -983,7 +957,7 @@ case "$COMMAND" in
         start_joining_service
         show_status
         echo ""
-        save_dna_hash
+        save_dna_hash || log_warn "Continuing without a saved DNA hash"
 
         echo ""
         echo "To test, open in browser:"

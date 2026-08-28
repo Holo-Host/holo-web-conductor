@@ -5,6 +5,9 @@
  */
 
 import { describe, it, expect } from "vitest";
+import { ActionType } from "@holochain/client";
+import type { Record as HolochainRecord } from "@holochain/client";
+import { produceOpsFromRecord, ChainOpType } from "@hwc/core/dht";
 
 // Helper function extracted from offscreen/index.ts for testing
 function httpToWsUrl(httpUrl: string): string {
@@ -12,6 +15,72 @@ function httpToWsUrl(httpUrl: string): string {
     .replace(/^http:/, "ws:")
     .replace(/^https:/, "wss:")
     .replace(/\/$/, "") + "/ws";
+}
+
+// `transportedRecordToRecord` extracted from offscreen/index.ts for testing
+// (kept in sync with the real, non-exported implementation there and with
+// base-executor.ts's exported twin, both fixed for the same Hidden/NotStored
+// gap - see base-executor.test.ts for the round-trip-through-produceOpsFromRecord
+// coverage of that copy).
+function transportedRecordToRecord(transported: any): HolochainRecord {
+  let entry: any = undefined;
+  if (transported.entry) {
+    if (transported.entry.Present) {
+      const presentEntry = transported.entry.Present;
+      entry = {
+        Present: {
+          entry_type: presentEntry.entry_type,
+          entry: new Uint8Array(presentEntry.entry),
+        }
+      };
+    } else if (transported.entry.NA !== undefined) {
+      entry = { NA: undefined };
+    } else if (transported.entry.Hidden !== undefined) {
+      entry = { Hidden: undefined };
+    } else if (transported.entry.NotStored !== undefined) {
+      entry = { NotStored: undefined };
+    }
+  }
+
+  return {
+    signed_action: {
+      hashed: {
+        content: transported.signed_action.hashed.content,
+        hash: new Uint8Array(transported.signed_action.hashed.hash),
+      },
+      signature: new Uint8Array(transported.signed_action.signature),
+    },
+    entry,
+  } as HolochainRecord;
+}
+
+function transportedActionContent() {
+  return {
+    header: {
+      author: Array.from(new Uint8Array(39).fill(1)),
+      timestamp: Date.now() * 1000,
+      action_seq: 4,
+      prev_action: Array.from(new Uint8Array(39).fill(2)),
+    },
+    data: {
+      type: ActionType.Create,
+      entry_type: { App: { entry_index: 0, zome_index: 0, visibility: "Public" } },
+      entry_hash: Array.from(new Uint8Array(39).fill(3)),
+    },
+  };
+}
+
+function transportedRecord(entry: unknown) {
+  return {
+    signed_action: {
+      hashed: {
+        content: transportedActionContent(),
+        hash: Array.from(new Uint8Array(39).fill(4)),
+      },
+      signature: Array.from(new Uint8Array(64).fill(5)),
+    },
+    entry,
+  };
 }
 
 describe("Offscreen Document Helpers", () => {
@@ -76,6 +145,51 @@ describe("Offscreen Document Helpers", () => {
       const restoredSignal = new Uint8Array(arraySignal);
 
       expect(restoredSignal).toEqual(originalSignal);
+    });
+  });
+
+  describe("transportedRecordToRecord", () => {
+    it("round-trips Present entries", () => {
+      const record = transportedRecordToRecord(
+        transportedRecord({
+          Present: { entry_type: "App", entry: Array.from([1, 2, 3]) },
+        })
+      );
+
+      expect(record.entry).toEqual({
+        Present: { entry_type: "App", entry: new Uint8Array([1, 2, 3]) },
+      });
+      expect(() => produceOpsFromRecord(record)).not.toThrow();
+    });
+
+    it("round-trips NA entries", () => {
+      const record = transportedRecordToRecord(transportedRecord({ NA: null }));
+
+      expect(record.entry).toEqual({ NA: undefined });
+      const ops = produceOpsFromRecord(record);
+      expect(ops.some((o) => o.type === ChainOpType.CreateEntry)).toBe(false);
+    });
+
+    it("round-trips Hidden entries without leaving `entry` undefined", () => {
+      const record = transportedRecordToRecord(transportedRecord({ Hidden: null }));
+
+      expect(record.entry).toEqual({ Hidden: undefined });
+      expect(record.entry).not.toBeUndefined();
+      // Previously `entry` fell through to `undefined` here, which made
+      // produceOpsFromRecord throw on its unguarded `"Present" in record.entry`.
+      expect(() => produceOpsFromRecord(record)).not.toThrow();
+      const ops = produceOpsFromRecord(record);
+      expect(ops.some((o) => o.type === ChainOpType.CreateEntry)).toBe(false);
+    });
+
+    it("round-trips NotStored entries without leaving `entry` undefined", () => {
+      const record = transportedRecordToRecord(transportedRecord({ NotStored: null }));
+
+      expect(record.entry).toEqual({ NotStored: undefined });
+      expect(record.entry).not.toBeUndefined();
+      expect(() => produceOpsFromRecord(record)).not.toThrow();
+      const ops = produceOpsFromRecord(record);
+      expect(ops.some((o) => o.type === ChainOpType.CreateEntry)).toBe(false);
     });
   });
 });

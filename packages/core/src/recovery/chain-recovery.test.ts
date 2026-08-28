@@ -43,7 +43,10 @@ function mockDnaHash(seed: number): Uint8Array {
 
 /**
  * Build a minimal NetworkRecord for testing.
- * action_seq is embedded in the signed_action content.
+ *
+ * Holochain 0.7 splits Action into `{ header, data }`: action_seq and
+ * timestamp are header fields common to every variant; `data` carries the
+ * internally-tagged per-variant payload.
  */
 function makeNetworkRecord(actionSeq: number, hashSeed: number): NetworkRecord {
   const hash = mockActionHash(hashSeed);
@@ -52,15 +55,18 @@ function makeNetworkRecord(actionSeq: number, hashSeed: number): NetworkRecord {
       hashed: {
         hash,
         content: {
-          type: 'Create',
-          action_seq: actionSeq,
-          timestamp: BigInt(actionSeq) * BigInt(1_000_000),
-          author: mockAgentPubKey(99),
+          header: {
+            action_seq: actionSeq,
+            timestamp: BigInt(actionSeq) * BigInt(1_000_000),
+            author: mockAgentPubKey(99),
+            prev_action: actionSeq > 0 ? mockActionHash(actionSeq + 999) : null,
+          },
+          data: { type: 'Create' },
         },
       },
       signature: new Uint8Array(64).fill(0xab),
     }),
-    entry: 'NotApplicable',
+    entry: 'NA',
   };
 }
 
@@ -72,10 +78,13 @@ function makeNetworkRecordWithEntry(actionSeq: number, hashSeed: number): Networ
       hashed: {
         hash,
         content: {
-          type: 'Create',
-          action_seq: actionSeq,
-          timestamp: BigInt(actionSeq) * BigInt(1_000_000),
-          author: mockAgentPubKey(99),
+          header: {
+            action_seq: actionSeq,
+            timestamp: BigInt(actionSeq) * BigInt(1_000_000),
+            author: mockAgentPubKey(99),
+            prev_action: actionSeq > 0 ? mockActionHash(actionSeq + 999) : null,
+          },
+          data: { type: 'Create' },
         },
       },
       signature: new Uint8Array(64).fill(0xab),
@@ -203,9 +212,9 @@ describe('recoverChainFromDHT', () => {
       expect(records[0].entry!.entry_type).toBe('App');
     });
 
-    it('entry is null when NetworkEntry is NotApplicable', () => {
+    it('entry is null when NetworkEntry is NA', () => {
       const hash0 = mockActionHash(30);
-      const record0 = makeNetworkRecord(0, 30); // entry = 'NotApplicable'
+      const record0 = makeNetworkRecord(0, 30); // entry = 'NA'
       mockNetwork.addRecord(hash0, record0);
 
       vi.spyOn(mockNetwork, 'getAgentActivitySync').mockReturnValue({
@@ -525,15 +534,18 @@ describe('recoverChainFromDHT', () => {
           hashed: {
             hash: hash0,
             content: {
-              type: 'Create',
-              action_seq: 0,
-              timestamp: expectedTimestamp,
-              author: mockAgentPubKey(99),
+              header: {
+                action_seq: 0,
+                timestamp: expectedTimestamp,
+                author: mockAgentPubKey(99),
+                prev_action: null,
+              },
+              data: { type: 'Create' },
             },
           },
           signature: new Uint8Array(64),
         }),
-        entry: 'NotApplicable',
+        entry: 'NA',
       };
       mockNetwork.addRecord(hash0, record);
 
@@ -558,15 +570,18 @@ describe('recoverChainFromDHT', () => {
           hashed: {
             hash: hash0,
             content: {
-              type: 'Create',
-              action_seq: 0,
-              timestamp: 999_999, // numeric, as it may come from JSON
-              author: mockAgentPubKey(99),
+              header: {
+                action_seq: 0,
+                timestamp: 999_999, // numeric, as it may come from JSON
+                author: mockAgentPubKey(99),
+                prev_action: null,
+              },
+              data: { type: 'Create' },
             },
           },
           signature: new Uint8Array(64),
         }),
-        entry: 'NotApplicable',
+        entry: 'NA',
       };
       mockNetwork.addRecord(hash0, record);
 

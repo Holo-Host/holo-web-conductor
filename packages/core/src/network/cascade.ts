@@ -251,7 +251,7 @@ export class Cascade {
     }
 
     // Get entry if applicable
-    let entry: NetworkEntry = 'NotApplicable';
+    let entry: NetworkEntry = 'NA';
     if ('entryHash' in action && action.entryHash) {
       const storedEntry = this.storage.getEntry(action.entryHash);
       if (storedEntry) {

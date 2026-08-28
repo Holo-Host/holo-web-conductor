@@ -8,10 +8,13 @@
 import {
   type AgentPubKey,
   type ActionHash,
+  type Action,
   type Signature,
+  ActionType,
   sliceCore32,
 } from "@holochain/client";
 import type { ILairClient, Ed25519Signature } from "@holo-host/lair";
+import type { MigrationTarget } from "../types/holochain-types";
 
 /**
  * Global Lair client instance
@@ -76,4 +79,26 @@ export function signAction(
 
   // Sign the serialized action bytes (NOT the hash)
   return client.signSync(rawPubKey, serializedAction) as Signature;
+}
+
+/**
+ * Determine which agent's key signs (and verifies) a given action.
+ *
+ * Ported from `action_signer` in
+ * `holochain/crates/holochain_keystore/src/action_ext.rs`: every action is
+ * signed by `header.author`, with one exception - a `CloseChain` that names
+ * an *agent* migration target is signed by that destination agent instead,
+ * so the forward reference it carries is provably endorsed by the agent it
+ * points to. The `{ Agent: ... }` tag on `new_target` (rather than
+ * `@holochain/client`'s untagged `DnaHash | AgentPubKey` type) is explained
+ * on `MigrationTarget` in `../types/holochain-types`.
+ */
+export function actionSigner(action: Action): AgentPubKey {
+  if (action.data.type === ActionType.CloseChain) {
+    const newTarget = (action.data as { new_target?: MigrationTarget }).new_target;
+    if (newTarget && "Agent" in newTarget) {
+      return newTarget.Agent;
+    }
+  }
+  return action.header.author;
 }

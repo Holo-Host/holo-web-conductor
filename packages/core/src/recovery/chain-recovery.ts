@@ -8,9 +8,10 @@
 import type { NetworkService, NetworkRecord, NetworkEntry } from '../network/types';
 import type { StorageProvider } from '../storage/storage-provider';
 import type { StoredAction, StoredEntry, AppEntryType } from '../storage/types';
-import type { SerializableAction } from '../types/holochain-serialization';
+import type { SerializableAction, EntryType as SerializableEntryType } from '../types/holochain-serialization';
 import type { SignedActionHashed, Entry, Action } from '../types/holochain-types';
 import { serializeAction } from '../types/holochain-serialization';
+import { actionSigner } from '../signing';
 import { createLogger } from '@hwc/shared';
 import sodium from 'libsodium-wrappers';
 
@@ -53,12 +54,15 @@ export interface RecoveredRecord {
 /**
  * Flat view of Action content for generic cross-variant processing.
  *
- * The @holochain/client Action type is a discriminated union where variant-specific
- * fields (entry_hash, base_address, etc.) only exist on their respective variants.
- * Recovery functions like buildStorageAction() process all variants uniformly by
- * conditionally reading each field. This type represents the union of all possible
- * fields as optional, avoiding verbose per-variant narrowing while remaining explicit
- * about the access pattern.
+ * Holochain 0.7 splits `Action` into `{ header, data }`: `header` carries the
+ * fields common to every variant (author, timestamp, action_seq, prev_action)
+ * and `data` carries the internally-tagged, variant-specific payload
+ * (`{ type: "Create", ... }`). This type flattens both halves into a single
+ * object so the recovery functions below (buildStorageAction, etc.) can keep
+ * reading every field uniformly without per-variant narrowing or threading
+ * `.header`/`.data` through every call site. There is no `weight` field on
+ * any variant - Holochain 0.7 removed rate-limiting weight from the action
+ * wire format entirely.
  *
  * Wire-format note: after JSON round-trip through the linker, byte fields may be
  * plain Arrays instead of Uint8Array. The toBytes() helper normalizes both.
@@ -68,8 +72,8 @@ type FlatActionFields = {
   author: Uint8Array | number[];
   timestamp: number | bigint;
   action_seq?: number;
-  prev_action?: Uint8Array | number[];
-  hash?: Uint8Array | number[];          // Dna
+  prev_action?: Uint8Array | number[] | null;
+  dna_hash?: Uint8Array | number[];       // Dna
   entry_type?: unknown;                   // Create/Update - wire format diverges from client
   entry_hash?: Uint8Array | number[];     // Create/Update
   original_action_address?: Uint8Array | number[];  // Update
@@ -84,16 +88,47 @@ type FlatActionFields = {
   tag?: Uint8Array | number[];            // CreateLink
   link_add_address?: Uint8Array | number[]; // DeleteLink
   membrane_proof?: Uint8Array | number[]; // AgentValidationPkg
-  weight?: unknown;                       // Create/Update/Delete/CreateLink
 };
 
 /**
- * Cast Action to FlatActionFields for cross-variant field access.
- * Safe because FlatActionFields is a documented superset of all Action variants
- * with variant-specific fields marked optional.
+ * Flatten a `{ header, data }` Action into FlatActionFields for cross-variant
+ * field access.
+ *
+ * Passes `null`/`undefined` straight through (rather than producing a
+ * flattened-but-empty object) so callers that guard on `!content` after
+ * flattening (e.g. verifyActionSignature) keep working when the source
+ * SignedActionHashed genuinely has no action content.
  */
-function flatAction(content: Action): FlatActionFields {
-  return content as unknown as FlatActionFields;
+function flatAction(content: Action | null | undefined): FlatActionFields {
+  if (!content) return content as unknown as FlatActionFields;
+  const raw = content as unknown as {
+    header?: Record<string, unknown>;
+    data?: Record<string, unknown>;
+  };
+  const header = raw.header ?? {};
+  const data = raw.data ?? {};
+  return {
+    type: data.type as string,
+    author: header.author as Uint8Array | number[],
+    timestamp: header.timestamp as number | bigint,
+    action_seq: header.action_seq as number | undefined,
+    prev_action: header.prev_action as Uint8Array | number[] | null | undefined,
+    dna_hash: data.dna_hash as Uint8Array | number[] | undefined,
+    entry_type: data.entry_type,
+    entry_hash: data.entry_hash as Uint8Array | number[] | undefined,
+    original_action_address: data.original_action_address as Uint8Array | number[] | undefined,
+    original_entry_address: data.original_entry_address as Uint8Array | number[] | undefined,
+    deletes_address: data.deletes_address as Uint8Array | number[] | undefined,
+    deletes_entry_address: data.deletes_entry_address as Uint8Array | number[] | undefined,
+    base_address: data.base_address as Uint8Array | number[] | undefined,
+    target_address: data.target_address as Uint8Array | number[] | undefined,
+    zome_index: (data.zome_index ?? data.zome_id) as number | undefined,
+    zome_id: data.zome_id as number | undefined,
+    link_type: data.link_type as number | undefined,
+    tag: data.tag as Uint8Array | number[] | undefined,
+    link_add_address: data.link_add_address as Uint8Array | number[] | undefined,
+    membrane_proof: data.membrane_proof as Uint8Array | number[] | undefined,
+  };
 }
 
 // ============================================================================
@@ -103,21 +138,22 @@ function flatAction(content: Action): FlatActionFields {
 /**
  * Extract the seq number from a signedAction.
  * Holochain's SignedActionHashed places the action content in
- * signed_action.hashed.content, which is an internally-tagged enum
- * { type: "Create", action_seq: N, ... }.
+ * signed_action.hashed.content, which 0.7 splits into
+ * { header: { action_seq: N, ... }, data: { type: "Create", ... } }.
+ * action_seq is a header field present on every variant (Dna's is always 0).
  */
 function seqFromSignedAction(signedAction: SignedActionHashed): number {
   const content = flatAction(signedAction.hashed.content);
-  // The action_seq field is present on all non-Dna actions; Dna is always seq 0.
-  return typeof content.action_seq === 'number' ? content.action_seq : 0;
+  return typeof content?.action_seq === 'number' ? content.action_seq : 0;
 }
 
 /**
  * Extract the timestamp from a signedAction.
- * Timestamp is in microseconds since epoch, stored as a number or bigint.
+ * Timestamp is a header field (microseconds since epoch), stored as a
+ * number or bigint depending on how it arrived over the wire.
  */
 function timestampFromSignedAction(signedAction: SignedActionHashed): bigint {
-  const ts = signedAction.hashed.content.timestamp;
+  const ts = flatAction(signedAction.hashed.content)?.timestamp;
   if (typeof ts === 'bigint') return ts;
   if (typeof ts === 'number') return BigInt(ts);
   return BigInt(0);
@@ -348,62 +384,86 @@ function toBytes(value: unknown): Uint8Array {
  * After JSON round-trip through the linker, byte fields (hashes, tags) may be
  * plain Arrays instead of Uint8Array. Msgpack encodes these differently
  * (array type vs bin type), so we must normalize before serialization.
+ *
+ * SerializableAction is `{ header, data }`-shaped (Holochain 0.7's split of
+ * Action into common header fields and an internally-tagged data payload -
+ * see types/holochain-serialization.ts). There is no `weight` field on any
+ * variant: 0.7 removed rate-limiting weight from the action wire format.
  */
 function normalizeActionContent(content: FlatActionFields): SerializableAction {
-  const result: Record<string, unknown> = { type: content.type };
-
-  if (content.author) result.author = toBytes(content.author);
-  if (content.timestamp !== undefined) result.timestamp = Number(content.timestamp);
-  if (content.action_seq !== undefined) result.action_seq = content.action_seq;
-  if (content.prev_action) result.prev_action = toBytes(content.prev_action);
+  const header = {
+    author: toBytes(content.author),
+    timestamp: Number(content.timestamp ?? 0),
+    action_seq: content.action_seq ?? 0,
+    prev_action: content.prev_action ? toBytes(content.prev_action) : null,
+  };
 
   switch (content.type) {
     case 'Dna':
-      result.hash = toBytes(content.hash);
-      break;
+      return { header, data: { type: 'Dna', dna_hash: toBytes(content.dna_hash) } };
     case 'AgentValidationPkg':
-      result.membrane_proof = content.membrane_proof
-        ? toBytes(content.membrane_proof)
-        : undefined;
-      break;
+      return {
+        header,
+        data: {
+          type: 'AgentValidationPkg',
+          membrane_proof: content.membrane_proof ? toBytes(content.membrane_proof) : undefined,
+        },
+      };
     case 'InitZomesComplete':
-      break;
+      return { header, data: { type: 'InitZomesComplete' } };
     case 'Create':
-      result.entry_type = content.entry_type;
-      result.entry_hash = toBytes(content.entry_hash);
-      result.weight = content.weight ?? { bucket_id: 0, units: 0, rate_bytes: 0 };
-      break;
+      return {
+        header,
+        data: {
+          type: 'Create',
+          entry_type: content.entry_type as SerializableEntryType,
+          entry_hash: toBytes(content.entry_hash),
+        },
+      };
     case 'Update':
-      result.original_action_address = toBytes(content.original_action_address);
-      result.original_entry_address = toBytes(content.original_entry_address);
-      result.entry_type = content.entry_type;
-      result.entry_hash = toBytes(content.entry_hash);
-      result.weight = content.weight ?? { bucket_id: 0, units: 0, rate_bytes: 0 };
-      break;
+      return {
+        header,
+        data: {
+          type: 'Update',
+          original_action_address: toBytes(content.original_action_address),
+          original_entry_address: toBytes(content.original_entry_address),
+          entry_type: content.entry_type as SerializableEntryType,
+          entry_hash: toBytes(content.entry_hash),
+        },
+      };
     case 'Delete':
-      result.deletes_address = toBytes(content.deletes_address);
-      result.deletes_entry_address = toBytes(content.deletes_entry_address);
-      result.weight = content.weight ?? { bucket_id: 0, units: 0 };
-      break;
+      return {
+        header,
+        data: {
+          type: 'Delete',
+          deletes_address: toBytes(content.deletes_address),
+          deletes_entry_address: toBytes(content.deletes_entry_address),
+        },
+      };
     case 'CreateLink':
-      result.base_address = toBytes(content.base_address);
-      result.target_address = toBytes(content.target_address);
-      result.zome_index = content.zome_index;
-      result.link_type = content.link_type;
-      result.tag = content.tag ? toBytes(content.tag) : new Uint8Array(0);
-      result.weight = content.weight ?? { bucket_id: 0, units: 0 };
-      break;
+      return {
+        header,
+        data: {
+          type: 'CreateLink',
+          base_address: toBytes(content.base_address),
+          target_address: toBytes(content.target_address),
+          zome_index: content.zome_index ?? 0,
+          link_type: content.link_type ?? 0,
+          tag: content.tag ? toBytes(content.tag) : new Uint8Array(0),
+        },
+      };
     case 'DeleteLink':
-      result.base_address = toBytes(content.base_address);
-      result.link_add_address = toBytes(content.link_add_address);
-      break;
+      return {
+        header,
+        data: {
+          type: 'DeleteLink',
+          base_address: toBytes(content.base_address),
+          link_add_address: toBytes(content.link_add_address),
+        },
+      };
     default:
       throw new Error(`Unknown action type for normalization: ${content.type}`);
   }
-
-  // result is built field-by-field matching the SerializableAction discriminated union,
-  // but TypeScript can't verify the correspondence through Record<string, unknown>.
-  return result as unknown as SerializableAction;
 }
 
 /**
@@ -417,7 +477,8 @@ function normalizeActionContent(content: FlatActionFields): SerializableAction {
  */
 export function verifyActionSignature(record: RecoveredRecord): boolean {
   const signedAction = record.signedAction;
-  const content = flatAction(signedAction.hashed.content);
+  const rawContent = signedAction.hashed.content;
+  const content = flatAction(rawContent);
   const signature = signedAction.signature;
 
   if (!content || !signature) {
@@ -425,7 +486,19 @@ export function verifyActionSignature(record: RecoveredRecord): boolean {
     return false;
   }
 
-  const author = content.author;
+  // Determine which agent's key the action is signed (and must be verified)
+  // by. Almost always header.author, except a CloseChain that names an
+  // Agent migration target, which is signed by that destination agent
+  // instead - see actionSigner()'s doc comment for the Rust source this
+  // mirrors. Wrapped in try/catch: rawContent is wire data that may not
+  // fully match the { header, data } shape actionSigner expects.
+  let author: unknown;
+  try {
+    author = actionSigner(rawContent as Action);
+  } catch (err) {
+    log.warn(`Cannot verify sig for seq=${record.actionSeq}: failed to determine signer: ${err instanceof Error ? err.message : String(err)}`);
+    return false;
+  }
   if (!author) {
     log.warn(`Cannot verify sig for seq=${record.actionSeq}: missing author`);
     return false;
@@ -582,8 +655,8 @@ export function buildStorageAction(
     linkType: content.link_type,
     tag: content.tag ? toBytes(content.tag) : undefined,
     linkAddAddress: undefined,
-    dnaHash: content.type === 'Dna' && content.hash
-      ? toBytes(content.hash) : undefined,
+    dnaHash: content.type === 'Dna' && content.dna_hash
+      ? toBytes(content.dna_hash) : undefined,
     membraneProof: undefined,
   } as StoredAction;
 }

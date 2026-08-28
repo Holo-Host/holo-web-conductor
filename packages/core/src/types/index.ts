@@ -18,18 +18,19 @@ export {
   serializeAction,
   // Serializable action union type
   type SerializableAction,
+  type SerializableActionOfType,
   type ActionTypeName,
-  // Action content types (for building actions)
-  type DnaActionContent,
-  type AgentValidationPkgActionContent,
-  type InitZomesCompleteActionContent,
-  type CreateActionContent,
-  type UpdateActionContent,
-  type DeleteActionContent,
-  type CreateLinkActionContent,
-  type DeleteLinkActionContent,
-  // Rate weight types for serialization
-  type EntryRateWeight,
+  // Action header (common fields) and per-variant data content types
+  // (for building actions)
+  type ActionHeaderContent,
+  type DnaDataContent,
+  type AgentValidationPkgDataContent,
+  type InitZomesCompleteDataContent,
+  type CreateDataContent,
+  type UpdateDataContent,
+  type DeleteDataContent,
+  type CreateLinkDataContent,
+  type DeleteLinkDataContent,
   // Builder functions (ensure correct field ordering)
   buildDnaAction,
   buildAgentValidationPkgAction,

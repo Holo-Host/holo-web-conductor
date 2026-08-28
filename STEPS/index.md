@@ -77,6 +77,7 @@
 | 29.8 | 📋 | Consistent error handling strategy |
 | 29.9 | 📋 | Fix @msgpack/msgpack version mismatch |
 | 29.10 | 📋 | Improve CONTRIBUTING.md for AI instruction clarity |
+| 31 | ✅ | Holochain 0.7 upgrade (HWC 0.2) — 30 reserved for pouch branch |
 | CI | ✅ | GitHub Actions CI for HWC and h2hc-linker |
 | CI-R | ✅ | Release Workflows (tag-triggered, extension + linker) |
 | Meta-1 | 📋 | Process Review (periodic) |
@@ -198,6 +199,13 @@ Generalized the lair package to work outside browser environments:
 10. **29.10** Improve CONTRIBUTING.md for AI clarity (incorporate learnings)
 
 See [29_PLAN.md](./29_PLAN.md)
+
+### Step 31: Holochain 0.7 Upgrade (HWC 0.2) (complete)
+**Status**: Complete
+
+Fixture-driven, layered migration of holo-web-conductor, h2hc-linker, and the test hApps from Holochain 0.6 to 0.7.0. Linker bumped first (Phase 1), HWC toolchain and test artifacts second (Phase 2), core TypeScript rewrite third (Phase 3: types, ops/hashing, host functions, sys validation), client/extension/e2e last (Phase 4). Found and fixed cross-implementation bugs during e2e that the plan's static analysis had missed: linker co-located peer routing, DNA-hash-tagged ZomeDef, RecordEntry `NA` wire variant name, and a ziptest UI flat-action read. HWC + h2hc-linker + ziptest-0.7-hwc released as `0.2.0`.
+
+See [31_PLAN.md](./31_PLAN.md) and [31_COMPLETION.md](./31_COMPLETION.md).
 
 ### CI-R: Release Workflows (complete)
 **Status**: Complete (PR #32 for HWC, direct commit for h2hc-linker)

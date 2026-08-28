@@ -8,11 +8,21 @@
  * CRITICAL: The msgpack serialization must match Holochain's serde serialization:
  * - Field order matters (msgpack maps preserve insertion order)
  * - Newtype wrappers serialize transparently (ZomeIndex(5) -> 5)
- * - The Action enum uses internal tagging: {"type": "Create", ...fields}
+ * - Holochain 0.7 splits `Action` into `{ header, data }` (both structs,
+ *   internally tagged in declaration order): `header` is `ActionHeader`
+ *   (`author`, `timestamp`, `action_seq`, `prev_action` - `prev_action` is
+ *   `Option<ActionHash>` and always serializes, as `null` for the genesis
+ *   Dna action), `data` is the internally-tagged `ActionData` enum:
+ *   {"type": "Create", ...fields}
  * - EntryType enum uses external tagging: {"App": {...}} or "AgentPubKey"
  * - LinkTag uses serde_bytes (binary format)
+ * - Holochain 0.7 removed the rate-limiting `weight` field from every
+ *   action variant - there is no `RateWeight`/`EntryRateWeight` on the wire
+ *   anymore.
  *
  * Reference: holochain/crates/holochain_integrity_types/src/action.rs
+ * (see `ActionHeader`, `ActionData`, and the per-variant `*Data` structs -
+ * checked against the local `../holochain` checkout at commit 648e1d3)
  */
 
 import { encode } from "@msgpack/msgpack";
@@ -42,38 +52,6 @@ export type LinkTag = Uint8Array;
 
 /** Timestamp - microseconds from UNIX epoch, serializes as i64 */
 export type Timestamp = number;
-
-/** RateBucketId - serializes as u8 */
-export type RateBucketId = number;
-
-/** RateUnits - serializes as u64 */
-export type RateUnits = number;
-
-/** RateBytes - serializes as u64 */
-export type RateBytes = number;
-
-// =============================================================================
-// Rate Weight Types
-// =============================================================================
-
-/**
- * RateWeight - used for CreateLink, Delete, DeleteLink
- * Serialization order: bucket_id, units
- */
-export interface RateWeight {
-  bucket_id: RateBucketId;
-  units: RateUnits;
-}
-
-/**
- * EntryRateWeight - used for Create, Update
- * Serialization order: bucket_id, units, rate_bytes
- */
-export interface EntryRateWeight {
-  bucket_id: RateBucketId;
-  units: RateUnits;
-  rate_bytes: RateBytes;
-}
 
 // =============================================================================
 // Entry Types
@@ -108,127 +86,137 @@ export type EntryType =
   | { App: AppEntryDef };
 
 // =============================================================================
-// Action Structs (field order is critical for serialization)
+// Action Header (common fields shared by every action variant)
 // =============================================================================
 
 /**
- * Dna action struct
- * Field order: author, timestamp, hash
+ * ActionHeader - fields common to every action variant.
+ * Field order: author, timestamp, action_seq, prev_action
+ *
+ * `prev_action` is `Option<ActionHash>` in Rust: the field always
+ * serializes (it is never skipped), as `null` for the genesis Dna action -
+ * the only variant where it is absent.
  */
-export interface DnaActionContent {
-  author: AgentPubKey;
-  timestamp: Timestamp;
-  hash: DnaHash;
-}
-
-/**
- * AgentValidationPkg action struct
- * Field order: author, timestamp, action_seq, prev_action, membrane_proof
- */
-export interface AgentValidationPkgActionContent {
+export interface ActionHeaderContent {
   author: AgentPubKey;
   timestamp: Timestamp;
   action_seq: number;
-  prev_action: ActionHash;
+  prev_action: ActionHash | null;
+}
+
+// =============================================================================
+// Action Data (per-variant payload; field order is critical for serialization)
+// =============================================================================
+
+/**
+ * Dna action data
+ * Field order: dna_hash
+ */
+export interface DnaDataContent {
+  dna_hash: DnaHash;
+}
+
+/**
+ * AgentValidationPkg action data
+ * Field order: membrane_proof
+ */
+export interface AgentValidationPkgDataContent {
   membrane_proof?: Uint8Array;
 }
 
 /**
- * InitZomesComplete action struct
- * Field order: author, timestamp, action_seq, prev_action
+ * InitZomesComplete action data - no fields
  */
-export interface InitZomesCompleteActionContent {
-  author: AgentPubKey;
-  timestamp: Timestamp;
-  action_seq: number;
-  prev_action: ActionHash;
-}
+// eslint-disable-next-line @typescript-eslint/no-empty-object-type
+export interface InitZomesCompleteDataContent {}
 
 /**
- * Create action struct
- * Field order: author, timestamp, action_seq, prev_action, entry_type, entry_hash, weight
+ * Create action data
+ * Field order: entry_type, entry_hash
  */
-export interface CreateActionContent {
-  author: AgentPubKey;
-  timestamp: Timestamp;
-  action_seq: number;
-  prev_action: ActionHash;
+export interface CreateDataContent {
   entry_type: EntryType;
   entry_hash: EntryHash;
-  weight: EntryRateWeight;
 }
 
 /**
- * Update action struct
- * Field order: author, timestamp, action_seq, prev_action,
- *              original_action_address, original_entry_address,
- *              entry_type, entry_hash, weight
+ * Update action data
+ * Field order: original_action_address, original_entry_address, entry_type, entry_hash
  */
-export interface UpdateActionContent {
-  author: AgentPubKey;
-  timestamp: Timestamp;
-  action_seq: number;
-  prev_action: ActionHash;
+export interface UpdateDataContent {
   original_action_address: ActionHash;
   original_entry_address: EntryHash;
   entry_type: EntryType;
   entry_hash: EntryHash;
-  weight: EntryRateWeight;
 }
 
 /**
- * Delete action struct
- * Field order: author, timestamp, action_seq, prev_action,
- *              deletes_address, deletes_entry_address, weight
+ * Delete action data
+ * Field order: deletes_address, deletes_entry_address
  */
-export interface DeleteActionContent {
-  author: AgentPubKey;
-  timestamp: Timestamp;
-  action_seq: number;
-  prev_action: ActionHash;
+export interface DeleteDataContent {
   deletes_address: ActionHash;
   deletes_entry_address: EntryHash;
-  weight: RateWeight;
 }
 
 /**
- * CreateLink action struct
- * Field order: author, timestamp, action_seq, prev_action,
- *              base_address, target_address, zome_index, link_type, tag, weight
+ * CreateLink action data
+ * Field order: base_address, target_address, zome_index, link_type, tag
  */
-export interface CreateLinkActionContent {
-  author: AgentPubKey;
-  timestamp: Timestamp;
-  action_seq: number;
-  prev_action: ActionHash;
+export interface CreateLinkDataContent {
   base_address: AnyLinkableHash;
   target_address: AnyLinkableHash;
   zome_index: ZomeIndex;
   link_type: LinkType;
   tag: LinkTag;
-  weight: RateWeight;
 }
 
 /**
- * DeleteLink action struct
- * Field order: author, timestamp, action_seq, prev_action,
- *              base_address, link_add_address
+ * DeleteLink action data
+ * Field order: base_address, link_add_address
  */
-export interface DeleteLinkActionContent {
-  author: AgentPubKey;
-  timestamp: Timestamp;
-  action_seq: number;
-  prev_action: ActionHash;
+export interface DeleteLinkDataContent {
   base_address: AnyLinkableHash;
   link_add_address: ActionHash;
 }
 
+/**
+ * MigrationTarget - the wire-format target of a chain migration
+ * (`CloseChainDataContent.new_target` / `OpenChainDataContent.prev_target`).
+ *
+ * Externally tagged (serde default, no `#[serde(...)]` override on the Rust
+ * enum): `{"Dna": <DnaHash>}` or `{"Agent": <AgentPubKey>}`. Redefined here
+ * (rather than imported from `../types/holochain-types`) to keep this file's
+ * existing self-contained-from-`@holochain/client`-primitives convention.
+ */
+export type MigrationTarget = { Dna: DnaHash } | { Agent: AgentPubKey };
+
+/**
+ * CloseChain action data
+ * Field order: new_target
+ *
+ * `new_target` is `Option<MigrationTarget>` in Rust - `None` serializes as
+ * `null`, not skipped.
+ */
+export interface CloseChainDataContent {
+  new_target: MigrationTarget | null;
+}
+
+/**
+ * OpenChain action data
+ * Field order: prev_target, close_hash
+ */
+export interface OpenChainDataContent {
+  prev_target: MigrationTarget;
+  close_hash: ActionHash;
+}
+
 // =============================================================================
-// Action Enum (internally tagged with "type" field)
+// Action Enum (header/data split; data internally tagged with "type" field)
 // =============================================================================
 
 /**
- * Action type names - match Rust enum variant names exactly
+ * Action type names - match Rust `ActionType` enum variant names exactly
  */
 export type ActionTypeName =
   | "Dna"
@@ -243,20 +231,37 @@ export type ActionTypeName =
   | "CloseChain";
 
 /**
- * Serializable Action - internally tagged enum
+ * Serializable Action - `{ header, data }` split, `data` internally tagged
  *
- * The "type" field is added to the struct fields for serde internal tagging.
- * This produces: {"type": "Create", "author": ..., "timestamp": ..., ...}
+ * The "type" field is added to the data struct's fields for serde internal
+ * tagging. This produces:
+ * `{"header": {"author": ..., ...}, "data": {"type": "Create", ...fields}}`
  */
 export type SerializableAction =
-  | ({ type: "Dna" } & DnaActionContent)
-  | ({ type: "AgentValidationPkg" } & AgentValidationPkgActionContent)
-  | ({ type: "InitZomesComplete" } & InitZomesCompleteActionContent)
-  | ({ type: "Create" } & CreateActionContent)
-  | ({ type: "Update" } & UpdateActionContent)
-  | ({ type: "Delete" } & DeleteActionContent)
-  | ({ type: "CreateLink" } & CreateLinkActionContent)
-  | ({ type: "DeleteLink" } & DeleteLinkActionContent);
+  | { header: ActionHeaderContent; data: { type: "Dna" } & DnaDataContent }
+  | {
+      header: ActionHeaderContent;
+      data: { type: "AgentValidationPkg" } & AgentValidationPkgDataContent;
+    }
+  | {
+      header: ActionHeaderContent;
+      data: { type: "InitZomesComplete" } & InitZomesCompleteDataContent;
+    }
+  | { header: ActionHeaderContent; data: { type: "Create" } & CreateDataContent }
+  | { header: ActionHeaderContent; data: { type: "Update" } & UpdateDataContent }
+  | { header: ActionHeaderContent; data: { type: "Delete" } & DeleteDataContent }
+  | { header: ActionHeaderContent; data: { type: "CreateLink" } & CreateLinkDataContent }
+  | { header: ActionHeaderContent; data: { type: "DeleteLink" } & DeleteLinkDataContent }
+  | { header: ActionHeaderContent; data: { type: "CloseChain" } & CloseChainDataContent }
+  | { header: ActionHeaderContent; data: { type: "OpenChain" } & OpenChainDataContent };
+
+/**
+ * Narrow `SerializableAction` to the variant whose `data.type` is `T`.
+ */
+export type SerializableActionOfType<T extends SerializableAction["data"]["type"]> = Extract<
+  SerializableAction,
+  { data: { type: T } }
+>;
 
 // =============================================================================
 // Serialization Functions
@@ -270,126 +275,112 @@ export type SerializableAction =
  */
 export function serializeAction(action: SerializableAction): Uint8Array {
   // Create object with fields in exact order for serialization
-  const ordered = createOrderedAction(action);
+  const ordered = {
+    header: orderedHeader(action.header),
+    data: orderedData(action.data),
+  };
   return new Uint8Array(encode(ordered));
 }
 
 /**
- * Create an ordered object for serialization.
+ * Order an ActionHeader's fields for serialization.
  * JavaScript preserves insertion order for string keys.
+ *
+ * Exported so other modules that need to embed a canonically-ordered action
+ * inside a larger structure (e.g. `dht/op-serialization.ts`'s `SignedAction`
+ * wire form) can reuse it instead of reimplementing the field order.
  */
-function createOrderedAction(
-  action: SerializableAction
-): Record<string, unknown> {
-  switch (action.type) {
+export function orderedHeader(header: ActionHeaderContent): Record<string, unknown> {
+  return {
+    author: header.author,
+    timestamp: header.timestamp,
+    action_seq: header.action_seq,
+    // prev_action is Option<ActionHash> in Rust - None serializes as null, not skipped
+    prev_action: header.prev_action ?? null,
+  };
+}
+
+/**
+ * Order an ActionData variant's fields for serialization.
+ * JavaScript preserves insertion order for string keys.
+ *
+ * Exported for reuse by `dht/op-serialization.ts` - see {@link orderedHeader}.
+ */
+export function orderedData(data: SerializableAction["data"]): Record<string, unknown> {
+  switch (data.type) {
     case "Dna":
       return {
         type: "Dna",
-        author: action.author,
-        timestamp: action.timestamp,
-        hash: action.hash,
+        dna_hash: data.dna_hash,
       };
 
     case "AgentValidationPkg":
       // membrane_proof is Option<T> in Rust - None serializes as null, not skipped
       return {
         type: "AgentValidationPkg",
-        author: action.author,
-        timestamp: action.timestamp,
-        action_seq: action.action_seq,
-        prev_action: action.prev_action,
-        membrane_proof: action.membrane_proof ?? null,
+        membrane_proof: data.membrane_proof ?? null,
       };
 
     case "InitZomesComplete":
       return {
         type: "InitZomesComplete",
-        author: action.author,
-        timestamp: action.timestamp,
-        action_seq: action.action_seq,
-        prev_action: action.prev_action,
       };
 
     case "Create":
       return {
         type: "Create",
-        author: action.author,
-        timestamp: action.timestamp,
-        action_seq: action.action_seq,
-        prev_action: action.prev_action,
-        entry_type: action.entry_type,
-        entry_hash: action.entry_hash,
-        weight: {
-          bucket_id: action.weight.bucket_id,
-          units: action.weight.units,
-          rate_bytes: action.weight.rate_bytes,
-        },
+        entry_type: data.entry_type,
+        entry_hash: data.entry_hash,
       };
 
     case "Update":
       return {
         type: "Update",
-        author: action.author,
-        timestamp: action.timestamp,
-        action_seq: action.action_seq,
-        prev_action: action.prev_action,
-        original_action_address: action.original_action_address,
-        original_entry_address: action.original_entry_address,
-        entry_type: action.entry_type,
-        entry_hash: action.entry_hash,
-        weight: {
-          bucket_id: action.weight.bucket_id,
-          units: action.weight.units,
-          rate_bytes: action.weight.rate_bytes,
-        },
+        original_action_address: data.original_action_address,
+        original_entry_address: data.original_entry_address,
+        entry_type: data.entry_type,
+        entry_hash: data.entry_hash,
       };
 
     case "Delete":
       return {
         type: "Delete",
-        author: action.author,
-        timestamp: action.timestamp,
-        action_seq: action.action_seq,
-        prev_action: action.prev_action,
-        deletes_address: action.deletes_address,
-        deletes_entry_address: action.deletes_entry_address,
-        weight: {
-          bucket_id: action.weight.bucket_id,
-          units: action.weight.units,
-        },
+        deletes_address: data.deletes_address,
+        deletes_entry_address: data.deletes_entry_address,
       };
 
     case "CreateLink":
       return {
         type: "CreateLink",
-        author: action.author,
-        timestamp: action.timestamp,
-        action_seq: action.action_seq,
-        prev_action: action.prev_action,
-        base_address: action.base_address,
-        target_address: action.target_address,
-        zome_index: action.zome_index,
-        link_type: action.link_type,
-        tag: action.tag,
-        weight: {
-          bucket_id: action.weight.bucket_id,
-          units: action.weight.units,
-        },
+        base_address: data.base_address,
+        target_address: data.target_address,
+        zome_index: data.zome_index,
+        link_type: data.link_type,
+        tag: data.tag,
       };
 
     case "DeleteLink":
       return {
         type: "DeleteLink",
-        author: action.author,
-        timestamp: action.timestamp,
-        action_seq: action.action_seq,
-        prev_action: action.prev_action,
-        base_address: action.base_address,
-        link_add_address: action.link_add_address,
+        base_address: data.base_address,
+        link_add_address: data.link_add_address,
+      };
+
+    case "CloseChain":
+      return {
+        type: "CloseChain",
+        new_target: data.new_target ?? null,
+      };
+
+    case "OpenChain":
+      return {
+        type: "OpenChain",
+        prev_target: data.prev_target,
+        close_hash: data.close_hash,
       };
 
     default:
-      throw new Error(`Unknown action type: ${(action as any).type}`);
+      throw new Error(`Unknown action type: ${(data as { type: string }).type}`);
   }
 }
 
@@ -407,17 +398,19 @@ export function buildCreateAction(params: {
   prev_action: ActionHash;
   entry_type: EntryType;
   entry_hash: EntryHash;
-  weight?: EntryRateWeight;
-}): SerializableAction & { type: "Create" } {
+}): SerializableActionOfType<"Create"> {
   return {
-    type: "Create",
-    author: params.author,
-    timestamp: params.timestamp,
-    action_seq: params.action_seq,
-    prev_action: params.prev_action,
-    entry_type: params.entry_type,
-    entry_hash: params.entry_hash,
-    weight: params.weight ?? { bucket_id: 0, units: 0, rate_bytes: 0 },
+    header: {
+      author: params.author,
+      timestamp: params.timestamp,
+      action_seq: params.action_seq,
+      prev_action: params.prev_action,
+    },
+    data: {
+      type: "Create",
+      entry_type: params.entry_type,
+      entry_hash: params.entry_hash,
+    },
   };
 }
 
@@ -434,20 +427,22 @@ export function buildCreateLinkAction(params: {
   zome_index: ZomeIndex;
   link_type: LinkType;
   tag: LinkTag;
-  weight?: RateWeight;
-}): SerializableAction & { type: "CreateLink" } {
+}): SerializableActionOfType<"CreateLink"> {
   return {
-    type: "CreateLink",
-    author: params.author,
-    timestamp: params.timestamp,
-    action_seq: params.action_seq,
-    prev_action: params.prev_action,
-    base_address: params.base_address,
-    target_address: params.target_address,
-    zome_index: params.zome_index,
-    link_type: params.link_type,
-    tag: params.tag,
-    weight: params.weight ?? { bucket_id: 0, units: 0 },
+    header: {
+      author: params.author,
+      timestamp: params.timestamp,
+      action_seq: params.action_seq,
+      prev_action: params.prev_action,
+    },
+    data: {
+      type: "CreateLink",
+      base_address: params.base_address,
+      target_address: params.target_address,
+      zome_index: params.zome_index,
+      link_type: params.link_type,
+      tag: params.tag,
+    },
   };
 }
 
@@ -463,19 +458,21 @@ export function buildUpdateAction(params: {
   original_entry_address: EntryHash;
   entry_type: EntryType;
   entry_hash: EntryHash;
-  weight?: EntryRateWeight;
-}): SerializableAction & { type: "Update" } {
+}): SerializableActionOfType<"Update"> {
   return {
-    type: "Update",
-    author: params.author,
-    timestamp: params.timestamp,
-    action_seq: params.action_seq,
-    prev_action: params.prev_action,
-    original_action_address: params.original_action_address,
-    original_entry_address: params.original_entry_address,
-    entry_type: params.entry_type,
-    entry_hash: params.entry_hash,
-    weight: params.weight ?? { bucket_id: 0, units: 0, rate_bytes: 0 },
+    header: {
+      author: params.author,
+      timestamp: params.timestamp,
+      action_seq: params.action_seq,
+      prev_action: params.prev_action,
+    },
+    data: {
+      type: "Update",
+      original_action_address: params.original_action_address,
+      original_entry_address: params.original_entry_address,
+      entry_type: params.entry_type,
+      entry_hash: params.entry_hash,
+    },
   };
 }
 
@@ -489,17 +486,19 @@ export function buildDeleteAction(params: {
   prev_action: ActionHash;
   deletes_address: ActionHash;
   deletes_entry_address: EntryHash;
-  weight?: RateWeight;
-}): SerializableAction & { type: "Delete" } {
+}): SerializableActionOfType<"Delete"> {
   return {
-    type: "Delete",
-    author: params.author,
-    timestamp: params.timestamp,
-    action_seq: params.action_seq,
-    prev_action: params.prev_action,
-    deletes_address: params.deletes_address,
-    deletes_entry_address: params.deletes_entry_address,
-    weight: params.weight ?? { bucket_id: 0, units: 0 },
+    header: {
+      author: params.author,
+      timestamp: params.timestamp,
+      action_seq: params.action_seq,
+      prev_action: params.prev_action,
+    },
+    data: {
+      type: "Delete",
+      deletes_address: params.deletes_address,
+      deletes_entry_address: params.deletes_entry_address,
+    },
   };
 }
 
@@ -513,31 +512,95 @@ export function buildDeleteLinkAction(params: {
   prev_action: ActionHash;
   base_address: AnyLinkableHash;
   link_add_address: ActionHash;
-}): SerializableAction & { type: "DeleteLink" } {
+}): SerializableActionOfType<"DeleteLink"> {
   return {
-    type: "DeleteLink",
-    author: params.author,
-    timestamp: params.timestamp,
-    action_seq: params.action_seq,
-    prev_action: params.prev_action,
-    base_address: params.base_address,
-    link_add_address: params.link_add_address,
+    header: {
+      author: params.author,
+      timestamp: params.timestamp,
+      action_seq: params.action_seq,
+      prev_action: params.prev_action,
+    },
+    data: {
+      type: "DeleteLink",
+      base_address: params.base_address,
+      link_add_address: params.link_add_address,
+    },
   };
 }
 
 /**
- * Create a Dna action with correct field ordering
+ * Create a CloseChain action with correct field ordering.
+ */
+export function buildCloseChainAction(params: {
+  author: AgentPubKey;
+  timestamp: Timestamp;
+  action_seq: number;
+  prev_action: ActionHash;
+  new_target?: MigrationTarget | null;
+}): SerializableActionOfType<"CloseChain"> {
+  return {
+    header: {
+      author: params.author,
+      timestamp: params.timestamp,
+      action_seq: params.action_seq,
+      prev_action: params.prev_action,
+    },
+    data: {
+      type: "CloseChain",
+      new_target: params.new_target ?? null,
+    },
+  };
+}
+
+/**
+ * Create an OpenChain action with correct field ordering.
+ */
+export function buildOpenChainAction(params: {
+  author: AgentPubKey;
+  timestamp: Timestamp;
+  action_seq: number;
+  prev_action: ActionHash;
+  prev_target: MigrationTarget;
+  close_hash: ActionHash;
+}): SerializableActionOfType<"OpenChain"> {
+  return {
+    header: {
+      author: params.author,
+      timestamp: params.timestamp,
+      action_seq: params.action_seq,
+      prev_action: params.prev_action,
+    },
+    data: {
+      type: "OpenChain",
+      prev_target: params.prev_target,
+      close_hash: params.close_hash,
+    },
+  };
+}
+
+/**
+ * Create the genesis Dna action with correct field ordering.
+ *
+ * The Dna action is always the first action on a chain: `action_seq` is
+ * always 0 and `prev_action` is always `null` (there is no preceding
+ * action).
  */
 export function buildDnaAction(params: {
   author: AgentPubKey;
   timestamp: Timestamp;
-  hash: DnaHash;
-}): SerializableAction & { type: "Dna" } {
+  dna_hash: DnaHash;
+}): SerializableActionOfType<"Dna"> {
   return {
-    type: "Dna",
-    author: params.author,
-    timestamp: params.timestamp,
-    hash: params.hash,
+    header: {
+      author: params.author,
+      timestamp: params.timestamp,
+      action_seq: 0,
+      prev_action: null,
+    },
+    data: {
+      type: "Dna",
+      dna_hash: params.dna_hash,
+    },
   };
 }
 
@@ -550,14 +613,18 @@ export function buildAgentValidationPkgAction(params: {
   action_seq: number;
   prev_action: ActionHash;
   membrane_proof?: Uint8Array;
-}): SerializableAction & { type: "AgentValidationPkg" } {
+}): SerializableActionOfType<"AgentValidationPkg"> {
   return {
-    type: "AgentValidationPkg",
-    author: params.author,
-    timestamp: params.timestamp,
-    action_seq: params.action_seq,
-    prev_action: params.prev_action,
-    membrane_proof: params.membrane_proof,
+    header: {
+      author: params.author,
+      timestamp: params.timestamp,
+      action_seq: params.action_seq,
+      prev_action: params.prev_action,
+    },
+    data: {
+      type: "AgentValidationPkg",
+      membrane_proof: params.membrane_proof,
+    },
   };
 }
 
@@ -569,13 +636,17 @@ export function buildInitZomesCompleteAction(params: {
   timestamp: Timestamp;
   action_seq: number;
   prev_action: ActionHash;
-}): SerializableAction & { type: "InitZomesComplete" } {
+}): SerializableActionOfType<"InitZomesComplete"> {
   return {
-    type: "InitZomesComplete",
-    author: params.author,
-    timestamp: params.timestamp,
-    action_seq: params.action_seq,
-    prev_action: params.prev_action,
+    header: {
+      author: params.author,
+      timestamp: params.timestamp,
+      action_seq: params.action_seq,
+      prev_action: params.prev_action,
+    },
+    data: {
+      type: "InitZomesComplete",
+    },
   };
 }
 

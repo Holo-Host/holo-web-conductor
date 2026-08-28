@@ -145,9 +145,12 @@ describe("Ribosome Integration Tests", () => {
       // Should have exactly 4 genesis actions
       expect(records.length).toBe(4);
 
-      // Verify the genesis actions are in the correct order
+      // Verify the genesis actions are in the correct order.
+      // 0.7 splits Action into { header, data }, with data.type carrying the
+      // discriminant (see ../types/holochain-serialization.ts's file header
+      // comment) - the pre-0.7 flat `.content.type` no longer exists.
       const actionTypes = records.map((r: any) =>
-        r.signed_action?.hashed?.content?.type
+        r.signed_action?.hashed?.content?.data?.type
       );
 
       expect(actionTypes).toEqual([
@@ -157,12 +160,13 @@ describe("Ribosome Integration Tests", () => {
         'InitZomesComplete'
       ]);
 
-      // Verify sequence numbers
-      // Note: Dna action doesn't have action_seq field (implicitly 0)
+      // Verify sequence numbers.
+      // action_seq lives on header now; Dna's is explicitly 0 (not absent) -
+      // see holochain-serialization.ts's buildDnaAction.
       const actionSeqs = records.map((r: any) =>
-        r.signed_action?.hashed?.content?.action_seq
+        r.signed_action?.hashed?.content?.header?.action_seq
       );
-      expect(actionSeqs).toEqual([undefined, 1, 2, 3]);
+      expect(actionSeqs).toEqual([0, 1, 2, 3]);
 
       // Verify prev_action chain
       const record0 = records[0] as any;
@@ -170,13 +174,14 @@ describe("Ribosome Integration Tests", () => {
       const record2 = records[2] as any;
       const record3 = records[3] as any;
 
-      // First action (Dna) has no prev_action field (undefined, not null)
-      expect(record0.signed_action.hashed.content.prev_action).toBeUndefined();
+      // First action (Dna) has prev_action explicitly null (Option<ActionHash>
+      // always serializes - see holochain-serialization.ts's buildDnaAction).
+      expect(record0.signed_action.hashed.content.header.prev_action).toBeNull();
 
       // Each subsequent action points to the previous
-      expect(record1.signed_action.hashed.content.prev_action).toBeTruthy();
-      expect(record2.signed_action.hashed.content.prev_action).toBeTruthy();
-      expect(record3.signed_action.hashed.content.prev_action).toBeTruthy();
+      expect(record1.signed_action.hashed.content.header.prev_action).toBeTruthy();
+      expect(record2.signed_action.hashed.content.header.prev_action).toBeTruthy();
+      expect(record3.signed_action.hashed.content.header.prev_action).toBeTruthy();
 
       // Entries are not included by default (include_entries: false)
       // Record 2 is Create action for agent entry, but entry will be 'NA'

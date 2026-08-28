@@ -10,42 +10,32 @@ export {
   // OpBasis type
   type OpBasis,
 
-  // ChainOpType enum
+  // ChainOpType enum + pinned numeric order
   ChainOpType,
+  CHAIN_OP_TYPE_ORDER,
 
-  // RecordEntry helpers
-  type RecordEntry,
-  recordEntryPresent,
-  recordEntryNA,
-  recordEntryHidden,
-  isRecordEntryPresent,
-  getRecordEntry,
+  // OpEntry helpers
+  type OpEntry,
+  opEntryPresent,
+  opEntryHidden,
+  opEntryActionOnly,
 
   // ChainOp types
   type ChainOp,
-  type StoreRecordOp,
-  type StoreEntryOp,
-  type RegisterAgentActivityOp,
-  type RegisterUpdatedContentOp,
-  type RegisterUpdatedRecordOp,
-  type RegisterDeletedByOp,
-  type RegisterDeletedEntryActionOp,
-  type RegisterAddLinkOp,
-  type RegisterRemoveLinkOp,
-
-  // ChainOpLite type
-  type ChainOpLite,
+  type CreateRecordOp,
+  type CreateEntryOp,
+  type AgentActivityOp,
+  type UpdateEntryOp,
+  type UpdateRecordOp,
+  type DeleteEntryOp,
+  type DeleteRecordOp,
+  type CreateLinkOp,
+  type DeleteLinkOp,
 
   // Action to op types mapping
   actionToOpTypes,
-
-  // Type guards
-  isCreateAction,
-  isUpdateAction,
-  isDeleteAction,
-  isCreateLinkAction,
-  isDeleteLinkAction,
-  isNewEntryAction,
+  opCarriesEntry,
+  opBasis,
 
   // Publish tracking
   PublishStatus,
@@ -53,13 +43,7 @@ export {
 } from "./dht-op-types";
 
 // Op production functions
-export {
-  produceOpsFromRecord,
-  produceOpLitesFromRecord,
-  computeOpBasis,
-  getOpAction,
-  getOpSignature,
-} from "./produce-ops";
+export { produceOpsFromRecord } from "./produce-ops";
 
 // Publish tracking
 export { PublishTracker, type PublishAttemptResult } from "./publish-tracker";
@@ -81,33 +65,27 @@ export {
 } from "./record-converter";
 
 // Op serialization for linker
-export {
-  convertOpToRustFormat,
-  stripTypeField,
-  convertToExternallyTagged,
-  serializeOpForLinker,
-} from "./op-serialization";
+export { serializeOpForLinker } from "./op-serialization";
 
 // Validation types
 export {
   type ValidateCallbackResult,
   type UnresolvedDependencies,
   type ChainFilter,
-  type ChainFilters,
+  type LimitConditions,
 } from "./validate-types";
 
 // Validation Op types and construction
 export {
   type Op,
   type SignedHashed,
-  type EntryCreationAction,
-  type StoreRecordData,
-  type StoreEntryData,
-  type RegisterUpdateData,
-  type RegisterDeleteData,
-  type RegisterAgentActivityData,
-  type RegisterCreateLinkData,
-  type RegisterDeleteLinkData,
+  type CreateRecordData,
+  type CreateEntryData,
+  type UpdateData,
+  type DeleteData,
+  type AgentActivityData,
+  type CreateLinkData,
+  type DeleteLinkData,
   type CreateLinkResolver,
   buildOpFromRecord,
   recordToOps,
