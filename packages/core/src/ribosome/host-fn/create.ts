@@ -12,7 +12,7 @@ import { validateWasmCreateInput, type WasmCreateInput } from "../wasm-io-types"
 import { encode } from "@msgpack/msgpack";
 import { computeAppEntryHash, computeEntryHash, computeActionHashV2, serializeAction } from "../../hash";
 import { buildCreateAction, buildAppEntryType } from "../../types/holochain-serialization";
-import type { EntryType } from "../../types/holochain-serialization";
+import type { EntryType, EntryVisibility } from "../../types/holochain-serialization";
 import { signAction } from "../../signing";
 import { checkEntrySize, checkPrevTimestamp } from "../sys-validate";
 
@@ -73,14 +73,25 @@ export const create: HostFunctionImpl = (context, inputPtr, inputLen) => {
           entry_index: input.entry_location.App.entry_def_index,
         };
 
-  // Build serializable entry type for action
+  // The action's declared visibility must match the zome's entry def — a
+  // private entry written as Public fails EntryVisibility sys validation
+  // on real conductors. Store it too so read-backs reconstruct the action.
+  const entryVisibility =
+    typeof entryType === 'string'
+      ? 'Public'
+      : (((callContext.dnaManifest?.integrity_zomes?.find((z: any) => z.index === entryType.zome_id)
+          ?? callContext.dnaManifest?.integrity_zomes?.[entryType.zome_id])
+          ?.entryDefs?.[entryType.entry_index] as { visibility?: EntryVisibility } | undefined)
+          ?.visibility ?? 'Public');
+  if (typeof entryType !== 'string') entryType.visibility = entryVisibility;
+
   const serializableEntryType =
     typeof entryType === 'string'
       ? (entryType as EntryType)
       : buildAppEntryType({
           entry_index: entryType.entry_index,
           zome_index: entryType.zome_id,
-          visibility: "Public",
+          visibility: entryVisibility,
         });
 
   // Build action using type-safe builder (ensures correct field ordering for serialization)

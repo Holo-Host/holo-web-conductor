@@ -50,6 +50,10 @@ export const update: HostFunctionImpl = (context, inputPtr, inputLen) => {
   if (!originalAction.entryType) {
     throw new Error("Original action has no app entry type; cannot update it");
   }
+  if (typeof originalAction.entryType !== 'object') {
+    // Capability entries are not updatable.
+    throw new Error("Original action has no app entry type; cannot update it");
+  }
   const originalEntryHash = originalAction.entryHash;
   const zomeIndex = originalAction.entryType.zome_id;
   const entryDefIndex = originalAction.entryType.entry_index;
@@ -69,7 +73,7 @@ export const update: HostFunctionImpl = (context, inputPtr, inputLen) => {
   const serializableEntryType = buildAppEntryType({
     entry_index: entryDefIndex,
     zome_index: zomeIndex,
-    visibility: "Public",
+    visibility: originalAction.entryType.visibility ?? "Public",
   });
 
   // Build action using type-safe builder (ensures correct field ordering for serialization)
@@ -106,6 +110,7 @@ export const update: HostFunctionImpl = (context, inputPtr, inputLen) => {
     entryType: {
       zome_id: zomeIndex,
       entry_index: entryDefIndex,
+      visibility: originalAction.entryType.visibility,
     },
     originalActionHash: input.original_action_address,
     originalEntryHash,
@@ -118,6 +123,7 @@ export const update: HostFunctionImpl = (context, inputPtr, inputLen) => {
     entryType: {
       zome_id: zomeIndex,
       entry_index: entryDefIndex,
+      visibility: originalAction.entryType.visibility,
     },
   };
 

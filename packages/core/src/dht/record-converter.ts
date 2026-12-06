@@ -64,11 +64,10 @@ function ensureAgentPubKey(raw: Uint8Array): AgentPubKey {
 }
 
 /**
- * Convert storage's `AppEntryType | null` (no `visibility` field - the
- * storage layer doesn't currently track entry visibility) to the wire
- * `EntryType`. Always `"Public"`, matching the previous (0.6-era)
- * behavior; the storage layer would need a visibility field before this
- * could report `"Private"`.
+ * Convert storage's `AppEntryType | 'CapClaim' | 'CapGrant' | null` to the
+ * wire `EntryType`. The stored `visibility` (resolved from the DNA's entry
+ * def at commit time) carries through; entries stored before the field
+ * existed default to `"Public"`.
  */
 function entryTypeFromStored(
   entryType: AppEntryType | 'CapClaim' | 'CapGrant' | null
@@ -79,6 +78,7 @@ function entryTypeFromStored(
   return buildAppEntryType({
     entry_index: entryType.entry_index,
     zome_index: entryType.zome_id,
+    visibility: entryType.visibility ?? 'Public',
   });
 }
 
