@@ -288,7 +288,7 @@ export interface StorableAction {
 
   // Entry-related fields (if applicable)
   entryHash?: number[];
-  entryType?: AppEntryType | null;
+  entryType?: AppEntryType | 'CapClaim' | 'CapGrant' | null;
 
   // Update-specific
   originalActionHash?: number[];
