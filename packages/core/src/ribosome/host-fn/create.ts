@@ -9,8 +9,10 @@ import { deserializeTypedFromWasm, serializeResult } from "../serialization";
 import { getStorageProvider } from "../../storage/storage-provider";
 import type { CreateAction, StoredEntry, AppEntryType } from "../../storage/types";
 import { validateWasmCreateInput, type WasmCreateInput } from "../wasm-io-types";
-import { computeAppEntryHash, computeActionHashV2, serializeAction } from "../../hash";
+import { encode } from "@msgpack/msgpack";
+import { computeAppEntryHash, computeEntryHash, computeActionHashV2, serializeAction } from "../../hash";
 import { buildCreateAction, buildAppEntryType } from "../../types/holochain-serialization";
+import type { EntryType, EntryVisibility } from "../../types/holochain-serialization";
 import { signAction } from "../../signing";
 import { checkEntrySize, checkPrevTimestamp } from "../sys-validate";
 
@@ -30,14 +32,22 @@ export const create: HostFunctionImpl = (context, inputPtr, inputLen) => {
     validateWasmCreateInput, 'WasmCreateInput'
   );
 
-  // Extract entry content from the validated structure
-  const entryContent = input.entry.entry;
+  // Extract entry content from the validated structure. App/Agent entries
+  // carry msgpack bytes; CapClaim/CapGrant carry the decoded entry map,
+  // which we store re-encoded as bytes.
+  const entryContent =
+    input.entry.entry instanceof Uint8Array
+      ? input.entry.entry
+      : new Uint8Array(encode(input.entry.entry));
 
   // Pre-commit sys validation: entry size limit (checked, not constructed)
   checkEntrySize(entryContent);
 
-  // Hash the entry - App entries hash the serialized Entry enum { entry_type: "App", entry: content }
-  const entryHash = computeAppEntryHash(entryContent);
+  // Hash the entry - hashes the serialized Entry enum { entry_type, entry }
+  const entryHash =
+    input.entry.entry_type === 'App'
+      ? computeAppEntryHash(entryContent)
+      : computeEntryHash(input.entry.entry_type, input.entry.entry);
 
   // Get current chain head (synchronous with StorageProvider interface)
   const [dnaHash, agentPubKey] = callContext.cellId;
@@ -52,18 +62,37 @@ export const create: HostFunctionImpl = (context, inputPtr, inputLen) => {
   // Pre-commit sys validation: timestamp must not precede the chain head
   checkPrevTimestamp(timestampMicros, chainHead);
 
-  // Extract entry type from entry_location for storage format
-  const entryType: AppEntryType = {
-    zome_id: input.entry_location.App.zome_index,
-    entry_index: input.entry_location.App.entry_def_index,
-  };
+  // Extract entry type from entry_location for storage format. Capability
+  // entries arrive as the bare strings "CapClaim"/"CapGrant" (externally
+  // tagged unit variants) and store under the same marker.
+  const entryType: AppEntryType | 'CapClaim' | 'CapGrant' =
+    typeof input.entry_location === 'string'
+      ? input.entry_location
+      : {
+          zome_id: input.entry_location.App.zome_index,
+          entry_index: input.entry_location.App.entry_def_index,
+        };
 
-  // Build serializable entry type for action
-  const serializableEntryType = buildAppEntryType({
-    entry_index: entryType.entry_index,
-    zome_index: entryType.zome_id,
-    visibility: "Public",
-  });
+  // The action's declared visibility must match the zome's entry def — a
+  // private entry written as Public fails EntryVisibility sys validation
+  // on real conductors. Store it too so read-backs reconstruct the action.
+  const entryVisibility =
+    typeof entryType === 'string'
+      ? 'Public'
+      : (((callContext.dnaManifest?.integrity_zomes?.find((z: any) => z.index === entryType.zome_id)
+          ?? callContext.dnaManifest?.integrity_zomes?.[entryType.zome_id])
+          ?.entryDefs?.[entryType.entry_index] as { visibility?: EntryVisibility } | undefined)
+          ?.visibility ?? 'Public');
+  if (typeof entryType !== 'string') entryType.visibility = entryVisibility;
+
+  const serializableEntryType =
+    typeof entryType === 'string'
+      ? (entryType as EntryType)
+      : buildAppEntryType({
+          entry_index: entryType.entry_index,
+          zome_index: entryType.zome_id,
+          visibility: entryVisibility,
+        });
 
   // Build action using type-safe builder (ensures correct field ordering for serialization)
   const serializableAction = buildCreateAction({

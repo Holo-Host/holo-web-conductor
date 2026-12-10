@@ -40,18 +40,19 @@ function toPrefixed(hash: Uint8Array, type: HoloHashType): Uint8Array {
 }
 
 /**
- * Convert the storage-format `AppEntryType | null` into the wire-format
- * `EntryType` ("AgentPubKey" for the null/agent-entry case, `{ App: {...} }`
- * for app entries).
+ * Convert the storage-format `AppEntryType | 'CapClaim' | 'CapGrant' | null`
+ * into the wire-format `EntryType` ("AgentPubKey" for the null/agent-entry
+ * case, the unit variants for capability entries, `{ App: {...} }` for app
+ * entries).
  */
-function toWireEntryType(entryType: AppEntryType | null): EntryType {
-  return entryType
-    ? buildAppEntryType({
-        entry_index: entryType.entry_index,
-        zome_index: entryType.zome_id,
-        visibility: 'Public',
-      })
-    : 'AgentPubKey';
+function toWireEntryType(entryType: AppEntryType | 'CapClaim' | 'CapGrant' | null): EntryType {
+  if (!entryType) return 'AgentPubKey';
+  if (entryType === 'CapClaim' || entryType === 'CapGrant') return entryType;
+  return buildAppEntryType({
+    entry_index: entryType.entry_index,
+    zome_index: entryType.zome_id,
+    visibility: entryType.visibility ?? 'Public',
+  });
 }
 
 /**

@@ -38,7 +38,7 @@ export interface ActionBase {
 export interface EntryAction extends ActionBase {
   actionType: 'Create' | 'Update';
   entryHash: Uint8Array;            // 39-byte entry hash
-  entryType: AppEntryType | null;   // null for agent entry
+  entryType: AppEntryType | 'CapClaim' | 'CapGrant' | null;   // null for agent entry
 }
 
 export interface CreateAction extends EntryAction {
@@ -156,6 +156,7 @@ export type Action = StoredAction;
 export interface AppEntryType {
   zome_id: number;      // Zome index
   entry_index: number;  // Entry def index within zome
+  visibility?: 'Public' | 'Private'; // from the entry def; read-back paths default to Public
 }
 
 /**
@@ -287,7 +288,7 @@ export interface StorableAction {
 
   // Entry-related fields (if applicable)
   entryHash?: number[];
-  entryType?: AppEntryType | null;
+  entryType?: AppEntryType | 'CapClaim' | 'CapGrant' | null;
 
   // Update-specific
   originalActionHash?: number[];

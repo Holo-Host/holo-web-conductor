@@ -26,6 +26,7 @@ import {
   type RecordEntry,
 } from "@holochain/client";
 
+import { decode } from "@msgpack/msgpack";
 import {
   buildAgentValidationPkgAction,
   buildAppEntryType,
@@ -63,17 +64,21 @@ function ensureAgentPubKey(raw: Uint8Array): AgentPubKey {
 }
 
 /**
- * Convert storage's `AppEntryType | null` (no `visibility` field - the
- * storage layer doesn't currently track entry visibility) to the wire
- * `EntryType`. Always `"Public"`, matching the previous (0.6-era)
- * behavior; the storage layer would need a visibility field before this
- * could report `"Private"`.
+ * Convert storage's `AppEntryType | 'CapClaim' | 'CapGrant' | null` to the
+ * wire `EntryType`. The stored `visibility` (resolved from the DNA's entry
+ * def at commit time) carries through; entries stored before the field
+ * existed default to `"Public"`.
  */
-function entryTypeFromStored(entryType: AppEntryType | null): EntryType {
+function entryTypeFromStored(
+  entryType: AppEntryType | 'CapClaim' | 'CapGrant' | null
+): EntryType {
   if (!entryType) return "AgentPubKey";
+  // Capability entries store the unit-variant marker directly.
+  if (entryType === "CapClaim" || entryType === "CapGrant") return entryType;
   return buildAppEntryType({
     entry_index: entryType.entry_index,
     zome_index: entryType.zome_id,
+    visibility: entryType.visibility ?? 'Public',
   });
 }
 
@@ -213,6 +218,16 @@ export function storedEntryToClientEntry(stored: StoredEntry): Entry {
   if (stored.entryType === "Agent") {
     // Agent entry
     return { entry_type: "Agent", entry: stored.entryContent } as Entry;
+  }
+
+  if (stored.entryType === "CapClaim" || stored.entryType === "CapGrant") {
+    // Capability entries store the msgpack-encoded struct; decode it back
+    // to the map so `Entry::CapGrant`/`Entry::CapClaim` re-serialize
+    // identically to what the guest sent.
+    return {
+      entry_type: stored.entryType,
+      entry: decode(stored.entryContent),
+    } as unknown as Entry;
   }
 
   // App entries
